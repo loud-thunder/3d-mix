@@ -299,7 +299,7 @@ fn run_export(
     let width = align_even(config.width);
     let height = align_even(config.height);
     let fps = config.fps.max(1);
-    let target_format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let target_format = wgpu::TextureFormat::Rgba8Unorm;
 
     let mut renderer = SceneRenderer::new(device, queue, target_format);
     let curved_segs = if config.shape.is_curved() {
@@ -361,19 +361,14 @@ fn run_export(
     }
 
     let viewport_aspect = (width as f32) / (height.max(1) as f32);
+    let mut bg_tex_aspect = config.bg_video_aspect;
     let mut bg_decoder: Option<ExportDecoder> = None;
     if let Some(bg_path) = &config.bg_path {
         match config.bg_kind {
             BackgroundKind::Image => {
                 let (bg_frame, bg_meta) = load_image_frame(bg_path)?;
+                bg_tex_aspect = bg_meta.aspect();
                 renderer.upload_bg_frame(device, queue, &bg_frame);
-                renderer.set_bg_uniform(
-                    queue,
-                    bg_meta.aspect(),
-                    viewport_aspect,
-                    config.bg_brightness,
-                    config.initial_hdr_yaw / std::f32::consts::TAU,
-                );
             }
             BackgroundKind::Video => {
                 let bg_input = ExportVideoInput {
@@ -384,13 +379,6 @@ fn run_export(
                     aspect: config.bg_video_aspect.max(0.01),
                 };
                 bg_decoder = Some(ExportDecoder::spawn(&bg_input, fps)?);
-                renderer.set_bg_uniform(
-                    queue,
-                    config.bg_video_aspect,
-                    viewport_aspect,
-                    config.bg_brightness,
-                    config.initial_hdr_yaw / std::f32::consts::TAU,
-                );
             }
             BackgroundKind::None => {}
         }
@@ -440,10 +428,10 @@ fn run_export(
         } else {
             config.initial_hdr_yaw
         };
-        if config.bg_kind != BackgroundKind::None && config.spin_hdr {
+        if config.bg_kind != BackgroundKind::None {
             renderer.set_bg_uniform(
                 queue,
-                config.bg_video_aspect,
+                bg_tex_aspect,
                 viewport_aspect,
                 config.bg_brightness,
                 hdr_yaw / std::f32::consts::TAU,
