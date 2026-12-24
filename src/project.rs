@@ -143,6 +143,10 @@ fn default_bg_brightness() -> f32 {
     1.0
 }
 
+fn default_bg_zoom() -> f32 {
+    1.0
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum SpinDirection {
     Left,
@@ -203,12 +207,20 @@ pub struct ProjectFile {
     pub background_path: Option<PathBuf>,
     #[serde(default = "default_bg_brightness")]
     pub background_brightness: f32,
+    #[serde(default = "default_bg_zoom")]
+    pub background_zoom: f32,
     #[serde(default)]
     pub spin_hdr: bool,
     #[serde(default = "default_spin_speed")]
     pub hdr_spin_speed: f32,
     #[serde(default)]
     pub hdr_spin_direction: SpinDirection,
+    #[serde(default)]
+    pub spin_hdr_y: bool,
+    #[serde(default = "default_spin_speed")]
+    pub hdr_spin_y_speed: f32,
+    #[serde(default)]
+    pub hdr_spin_y_direction: SpinDirection,
     pub videos: Vec<PathBuf>,
     pub face_assignments: Vec<Option<usize>>,
 }
@@ -229,9 +241,13 @@ impl Default for ProjectFile {
             background_kind: BackgroundKind::None,
             background_path: None,
             background_brightness: 1.0,
+            background_zoom: 1.0,
             spin_hdr: false,
             hdr_spin_speed: DEFAULT_SPIN_SPEED,
             hdr_spin_direction: SpinDirection::Right,
+            spin_hdr_y: false,
+            hdr_spin_y_speed: DEFAULT_SPIN_SPEED,
+            hdr_spin_y_direction: SpinDirection::Right,
             videos: Vec::new(),
             face_assignments: vec![None; ShapeKind::Cube.default_face_count()],
         }
@@ -306,9 +322,13 @@ mod tests {
             background_kind: BackgroundKind::Image,
             background_path: Some(PathBuf::from("sky.hdr")),
             background_brightness: 1.0,
+            background_zoom: 1.5,
             spin_hdr: true,
             hdr_spin_speed: 0.8,
             hdr_spin_direction: SpinDirection::Left,
+            spin_hdr_y: true,
+            hdr_spin_y_speed: 0.6,
+            hdr_spin_y_direction: SpinDirection::Left,
             videos: vec![PathBuf::from("a.mp4"), PathBuf::from("b.mov")],
             face_assignments: vec![Some(0), Some(1), Some(0), None],
         };
@@ -321,8 +341,12 @@ mod tests {
         assert!((decoded.auto_rotate_speed - 1.2).abs() < 1e-5);
         assert_eq!(decoded.auto_rotate_direction, SpinDirection::Left);
         assert!(decoded.spin_hdr);
+        assert!((decoded.background_zoom - 1.5).abs() < 1e-5);
         assert!((decoded.hdr_spin_speed - 0.8).abs() < 1e-5);
         assert_eq!(decoded.hdr_spin_direction, SpinDirection::Left);
+        assert!(decoded.spin_hdr_y);
+        assert!((decoded.hdr_spin_y_speed - 0.6).abs() < 1e-5);
+        assert_eq!(decoded.hdr_spin_y_direction, SpinDirection::Left);
         assert!(decoded.inside_view);
         assert!((decoded.camera_distance - 6.5).abs() < 1e-5);
         assert_eq!(decoded.lighting, lighting);
@@ -348,5 +372,9 @@ mod tests {
         assert_eq!(decoded.auto_rotate_direction, SpinDirection::Right);
         assert!((decoded.hdr_spin_speed - DEFAULT_SPIN_SPEED).abs() < 1e-5);
         assert_eq!(decoded.hdr_spin_direction, SpinDirection::Right);
+        assert!(!decoded.spin_hdr_y);
+        assert!((decoded.background_zoom - 1.0).abs() < 1e-5);
+        assert!((decoded.hdr_spin_y_speed - DEFAULT_SPIN_SPEED).abs() < 1e-5);
+        assert_eq!(decoded.hdr_spin_y_direction, SpinDirection::Right);
     }
 }
