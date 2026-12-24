@@ -39,6 +39,7 @@ pub struct MixApp {
     fit_mode: FitMode,
     wrap_mode: CurvedWrapMode,
     auto_rotate: bool,
+    inside_view: bool,
     playing: bool,
     yaw: f32,
     pitch: f32,
@@ -83,6 +84,7 @@ impl MixApp {
             fit_mode: FitMode::Cover,
             wrap_mode,
             auto_rotate: true,
+            inside_view: false,
             playing: true,
             yaw: 0.65,
             pitch: 0.35,
@@ -201,6 +203,7 @@ impl MixApp {
             fit_mode: self.fit_mode,
             wrap_mode: self.wrap_mode,
             auto_rotate: self.auto_rotate,
+            inside_view: self.inside_view,
             camera_distance: self.camera_distance,
             lighting: self.lighting,
             videos: self.videos.iter().map(|v| v.path.clone()).collect(),
@@ -215,6 +218,7 @@ impl MixApp {
                 self.fit_mode = project.fit_mode;
                 self.wrap_mode = project.wrap_mode;
                 self.auto_rotate = project.auto_rotate;
+                self.inside_view = project.inside_view;
                 self.camera_distance = project
                     .camera_distance
                     .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
@@ -349,6 +353,7 @@ impl MixApp {
                 }
 
                 ui.checkbox(&mut self.auto_rotate, "Auto-Rotate");
+                ui.checkbox(&mut self.inside_view, "Inside View");
 
                 if ui.button("Reset View").clicked() {
                     self.yaw = 0.65;
@@ -609,6 +614,7 @@ impl MixApp {
                 pitch: self.pitch,
                 camera_distance: self.camera_distance,
                 lighting: self.lighting,
+                inside_view: self.inside_view,
                 fit_mode: self.fit_mode,
                 mesh: Some(Arc::clone(&self.mesh)),
                 mesh_version: self.mesh_version,
@@ -755,6 +761,7 @@ impl MixApp {
                         fit_mode: self.fit_mode,
                         wrap_mode: self.wrap_mode,
                         auto_rotate: self.auto_rotate,
+                        inside_view: self.inside_view,
                         initial_yaw: self.yaw,
                         pitch: self.pitch,
                         camera_distance: self.camera_distance,

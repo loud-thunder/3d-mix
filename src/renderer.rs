@@ -88,7 +88,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         base_color = textureSample(tex, samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0))).rgb;
     }
 
-    let n = normalize(in.world_normal);
+    var n = normalize(in.world_normal);
+    if (scene.light_params.w > 0.5) {
+        n = -n;
+    }
     let l = normalize(scene.light_dir.xyz);
     let v = normalize(scene.camera_pos.xyz - in.world_pos);
     let h = normalize(l + v);
@@ -120,11 +123,20 @@ pub fn build_scene_uniform(
     camera_distance: f32,
     aspect: f32,
     lighting: &LightingSettings,
+    inside_view: bool,
 ) -> SceneUniform {
     let model = Mat4::from_rotation_x(pitch) * Mat4::from_rotation_y(yaw);
-    let cam = Vec3::new(0.0, 0.0, camera_distance.max(0.5));
-    let view = Mat4::look_at_rh(cam, Vec3::ZERO, Vec3::Y);
-    let proj = Mat4::perspective_rh(45.0_f32.to_radians(), aspect.max(0.01), 0.1, 100.0);
+    let (cam, view, proj) = if inside_view {
+        let cam = Vec3::ZERO;
+        let view = Mat4::look_at_rh(cam, Vec3::new(0.0, 0.0, -1.0), Vec3::Y);
+        let proj = Mat4::perspective_rh(75.0_f32.to_radians(), aspect.max(0.01), 0.05, 100.0);
+        (cam, view, proj)
+    } else {
+        let cam = Vec3::new(0.0, 0.0, camera_distance.max(0.5));
+        let view = Mat4::look_at_rh(cam, Vec3::ZERO, Vec3::Y);
+        let proj = Mat4::perspective_rh(45.0_f32.to_radians(), aspect.max(0.01), 0.1, 100.0);
+        (cam, view, proj)
+    };
     let mvp = proj * view * model;
     let dir = Vec3::from_array(lighting.direction()).normalize_or_zero();
     SceneUniform {
@@ -138,7 +150,12 @@ pub fn build_scene_uniform(
             lighting.light_color[2],
             lighting.specular_strength,
         ],
-        light_params: [lighting.ambient, lighting.diffuse, lighting.shininess, 0.0],
+        light_params: [
+            lighting.ambient,
+            lighting.diffuse,
+            lighting.shininess,
+            if inside_view { 1.0 } else { 0.0 },
+        ],
     }
 }
 
@@ -183,6 +200,8 @@ struct GroupDrawGpu {
 
 pub struct SceneRenderer {
     pipeline: wgpu::RenderPipeline,
+    pipeline_inside: wgpu::RenderPipeline,
+    inside_view: bool,
     scene_buffer: wgpu::Buffer,
     scene_bind_group: wgpu::BindGroup,
     group_bgl: wgpu::BindGroupLayout,
@@ -318,8 +337,65 @@ impl SceneRenderer {
             cache: None,
         });
 
+        let pipeline_inside = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("3d_mix_pipeline_inside"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            offset: 0,
+                            shader_location: 0,
+                            format: wgpu::VertexFormat::Float32x3,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 12,
+                            shader_location: 1,
+                            format: wgpu::VertexFormat::Float32x3,
+                        },
+                        wgpu::VertexAttribute {
+                            offset: 24,
+                            shader_location: 2,
+                            format: wgpu::VertexFormat::Float32x2,
+                        },
+                    ],
+                })],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: Some(wgpu::Face::Front),
+                front_face: wgpu::FrontFace::Ccw,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let scene_uniform =
-            build_scene_uniform(0.0, 0.0, 4.2, 1.0, &LightingSettings::default());
+            build_scene_uniform(0.0, 0.0, 4.2, 1.0, &LightingSettings::default(), false);
         let scene_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("scene_uniform"),
             contents: bytemuck::bytes_of(&scene_uniform),
@@ -348,6 +424,8 @@ impl SceneRenderer {
 
         Self {
             pipeline,
+            pipeline_inside,
+            inside_view: false,
             scene_buffer,
             scene_bind_group,
             group_bgl,
@@ -502,6 +580,7 @@ impl SceneRenderer {
         pitch: f32,
         camera_distance: f32,
         lighting: &LightingSettings,
+        inside_view: bool,
         fit_mode: FitMode,
         mesh: Option<&MeshData>,
         mesh_version: u64,
@@ -511,6 +590,7 @@ impl SceneRenderer {
     ) {
         self.ensure_depth(device, viewport_px[0], viewport_px[1]);
         self.retain_videos(active_video_ids);
+        self.inside_view = inside_view;
 
         if self.mesh_version != mesh_version {
             if let Some(mesh) = mesh {
@@ -541,7 +621,8 @@ impl SceneRenderer {
         } else {
             viewport_px[0] as f32 / viewport_px[1] as f32
         };
-        let scene_uniform = build_scene_uniform(yaw, pitch, camera_distance, aspect, lighting);
+        let scene_uniform =
+            build_scene_uniform(yaw, pitch, camera_distance, aspect, lighting, inside_view);
         queue.write_buffer(&self.scene_buffer, 0, bytemuck::bytes_of(&scene_uniform));
 
         while self.groups.len() < group_specs.len() {
@@ -593,7 +674,12 @@ impl SceneRenderer {
             return;
         };
 
-        render_pass.set_pipeline(&self.pipeline);
+        let pipeline = if self.inside_view {
+            &self.pipeline_inside
+        } else {
+            &self.pipeline
+        };
+        render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &self.scene_bind_group, &[]);
         render_pass.set_vertex_buffer(0, vb.slice(..));
         render_pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -693,6 +779,7 @@ pub struct SceneCallback {
     pub pitch: f32,
     pub camera_distance: f32,
     pub lighting: LightingSettings,
+    pub inside_view: bool,
     pub fit_mode: FitMode,
     pub mesh: Option<Arc<MeshData>>,
     pub mesh_version: u64,
@@ -723,6 +810,7 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
             self.pitch,
             self.camera_distance,
             &self.lighting,
+            self.inside_view,
             self.fit_mode,
             self.mesh.as_deref(),
             self.mesh_version,
@@ -747,7 +835,12 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
             return;
         };
 
-        render_pass.set_pipeline(&renderer.pipeline);
+        let pipeline = if renderer.inside_view {
+            &renderer.pipeline_inside
+        } else {
+            &renderer.pipeline
+        };
+        render_pass.set_pipeline(pipeline);
         render_pass.set_bind_group(0, &renderer.scene_bind_group, &[]);
         render_pass.set_vertex_buffer(0, vb.slice(..));
         render_pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
