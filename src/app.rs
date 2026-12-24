@@ -1,4 +1,7 @@
-use crate::export::{start_export, ExportConfig, ExportHandle, ExportQuality, ExportVideoInput};
+use crate::export::{
+    start_export, ExportConfig, ExportHandle, ExportQuality, ExportVideoInput,
+    MAX_EXPORT_DURATION_SECS, MIN_EXPORT_DURATION_SECS,
+};
 use crate::geometry::{build_mesh, MeshData};
 use crate::project::{
     auto_assign_faces, load_project, save_project, CurvedWrapMode, FitMode, LightingSettings,
@@ -705,9 +708,13 @@ impl MixApp {
                     }
                 });
                 ui.add(
-                    egui::Slider::new(&mut self.export_settings.duration_secs, 1.0..=120.0)
-                        .suffix(" s")
-                        .text("Duration"),
+                    egui::Slider::new(
+                        &mut self.export_settings.duration_secs,
+                        MIN_EXPORT_DURATION_SECS..=MAX_EXPORT_DURATION_SECS,
+                    )
+                    .logarithmic(true)
+                    .suffix(" s")
+                    .text("Duration"),
                 );
                 ui.horizontal(|ui| {
                     ui.label("Quality:");
