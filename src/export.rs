@@ -1,7 +1,7 @@
 use crate::geometry::build_mesh;
-use crate::project::{CurvedWrapMode, FitMode, LightingSettings, ShapeKind};
+use crate::project::{BackgroundKind, CurvedWrapMode, FitMode, LightingSettings, ShapeKind};
 use crate::renderer::{DrawGroupSpec, FrameUpdate, SceneRenderer};
-use crate::video::DecodedFrame;
+use crate::video::{load_image_frame, DecodedFrame};
 use eframe::egui;
 use eframe::egui_wgpu::wgpu;
 use std::io::{Read, Write};
@@ -84,6 +84,11 @@ pub struct ExportConfig {
     pub pitch: f32,
     pub camera_distance: f32,
     pub lighting: LightingSettings,
+    pub bg_kind: BackgroundKind,
+    pub bg_path: Option<PathBuf>,
+    pub bg_video_width: u32,
+    pub bg_video_height: u32,
+    pub bg_video_aspect: f32,
     pub videos: Vec<ExportVideoInput>,
     pub face_assignments: Vec<Option<usize>>,
 }
@@ -346,6 +351,30 @@ fn run_export(
         decoders.push(ExportDecoder::spawn(v, fps)?);
     }
 
+    let viewport_aspect = (width as f32) / (height.max(1) as f32);
+    let mut bg_decoder: Option<ExportDecoder> = None;
+    if let Some(bg_path) = &config.bg_path {
+        match config.bg_kind {
+            BackgroundKind::Image => {
+                let (bg_frame, bg_meta) = load_image_frame(bg_path)?;
+                renderer.upload_bg_frame(device, queue, &bg_frame);
+                renderer.set_bg_uniform(queue, bg_meta.aspect(), viewport_aspect);
+            }
+            BackgroundKind::Video => {
+                let bg_input = ExportVideoInput {
+                    id: 0,
+                    path: bg_path.clone(),
+                    width: config.bg_video_width.max(2),
+                    height: config.bg_video_height.max(2),
+                    aspect: config.bg_video_aspect.max(0.01),
+                };
+                bg_decoder = Some(ExportDecoder::spawn(&bg_input, fps)?);
+                renderer.set_bg_uniform(queue, config.bg_video_aspect, viewport_aspect);
+            }
+            BackgroundKind::None => {}
+        }
+    }
+
     let args = ffmpeg_encoder_args(config);
     let mut encoder_child = Command::new("ffmpeg")
         .args(&args)
@@ -371,6 +400,11 @@ fn run_export(
         for dec in &mut decoders {
             if let Some(upd) = dec.read_frame(generation) {
                 frame_updates.push(upd);
+            }
+        }
+        if let Some(bg_dec) = &mut bg_decoder {
+            if let Some(upd) = bg_dec.read_frame(generation) {
+                renderer.upload_bg_frame(device, queue, &upd.frame);
             }
         }
 
@@ -546,6 +580,11 @@ mod tests {
             pitch: 0.0,
             camera_distance: 4.2,
             lighting: LightingSettings::default(),
+            bg_kind: BackgroundKind::None,
+            bg_path: None,
+            bg_video_width: 1280,
+            bg_video_height: 720,
+            bg_video_aspect: 16.0 / 9.0,
             videos: Vec::new(),
             face_assignments: Vec::new(),
         };

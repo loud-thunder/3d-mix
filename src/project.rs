@@ -139,6 +139,14 @@ fn default_camera_distance() -> f32 {
     DEFAULT_CAMERA_DISTANCE
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BackgroundKind {
+    #[default]
+    None,
+    Image,
+    Video,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
     pub version: u32,
@@ -152,6 +160,10 @@ pub struct ProjectFile {
     pub camera_distance: f32,
     #[serde(default)]
     pub lighting: LightingSettings,
+    #[serde(default)]
+    pub background_kind: BackgroundKind,
+    #[serde(default)]
+    pub background_path: Option<PathBuf>,
     pub videos: Vec<PathBuf>,
     pub face_assignments: Vec<Option<usize>>,
 }
@@ -167,6 +179,8 @@ impl Default for ProjectFile {
             inside_view: false,
             camera_distance: DEFAULT_CAMERA_DISTANCE,
             lighting: LightingSettings::default(),
+            background_kind: BackgroundKind::None,
+            background_path: None,
             videos: Vec::new(),
             face_assignments: vec![None; ShapeKind::Cube.default_face_count()],
         }
@@ -236,6 +250,8 @@ mod tests {
             inside_view: true,
             camera_distance: 6.5,
             lighting,
+            background_kind: BackgroundKind::Image,
+            background_path: Some(PathBuf::from("sky.hdr")),
             videos: vec![PathBuf::from("a.mp4"), PathBuf::from("b.mov")],
             face_assignments: vec![Some(0), Some(1), Some(0), None],
         };

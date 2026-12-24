@@ -106,6 +106,64 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+const BG_SHADER_WGSL: &str = r#"
+struct BgUniform {
+    tex_aspect: f32,
+    viewport_aspect: f32,
+    _pad0: f32,
+    _pad1: f32,
+};
+
+@group(0) @binding(0) var<uniform> bg: BgUniform;
+@group(1) @binding(0) var bg_tex: texture_2d<f32>;
+@group(1) @binding(1) var bg_samp: sampler;
+
+struct BgOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_bg(@builtin(vertex_index) vid: u32) -> BgOut {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    var out: BgOut;
+    let p = pos[vid];
+    out.clip_pos = vec4<f32>(p.x, p.y, 0.99999, 1.0);
+    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_bg(in: BgOut) -> @location(0) vec4<f32> {
+    var uv = in.uv;
+    let ta = max(bg.tex_aspect, 0.01);
+    let va = max(bg.viewport_aspect, 0.01);
+    // Cover fit so the background fills the viewport cleanly.
+    if (ta > va) {
+        let scale = va / ta;
+        uv.x = (uv.x - 0.5) * scale + 0.5;
+    } else {
+        let scale = ta / va;
+        uv.y = (uv.y - 0.5) * scale + 0.5;
+    }
+    let color = textureSample(bg_tex, bg_samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)));
+    return vec4<f32>(color.rgb, 1.0);
+}
+"#;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct BgUniform {
+    tex_aspect: f32,
+    viewport_aspect: f32,
+    _pad0: f32,
+    _pad1: f32,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct SceneUniform {
@@ -201,6 +259,10 @@ struct GroupDrawGpu {
 pub struct SceneRenderer {
     pipeline: wgpu::RenderPipeline,
     pipeline_inside: wgpu::RenderPipeline,
+    bg_pipeline: wgpu::RenderPipeline,
+    bg_uniform_buffer: wgpu::Buffer,
+    bg_uniform_bind_group: wgpu::BindGroup,
+    bg_texture: Option<GpuVideoTexture>,
     inside_view: bool,
     scene_buffer: wgpu::Buffer,
     scene_bind_group: wgpu::BindGroup,
@@ -422,9 +484,90 @@ impl SceneRenderer {
 
         let fallback_bind_group = create_checker_texture(device, queue, &tex_bgl, &sampler);
 
+        let bg_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("3d_mix_bg_shader"),
+            source: wgpu::ShaderSource::Wgsl(BG_SHADER_WGSL.into()),
+        });
+        let bg_uniform_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("bg_uniform_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let bg_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("3d_mix_bg_pipeline_layout"),
+            bind_group_layouts: &[Some(&bg_uniform_bgl), Some(&tex_bgl)],
+            immediate_size: 0,
+        });
+        let bg_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("3d_mix_bg_pipeline"),
+            layout: Some(&bg_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &bg_shader,
+                entry_point: Some("vs_bg"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &bg_shader,
+                entry_point: Some("fs_bg"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let bg_uniform = BgUniform {
+            tex_aspect: 1.0,
+            viewport_aspect: 1.0,
+            _pad0: 0.0,
+            _pad1: 0.0,
+        };
+        let bg_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("bg_uniform"),
+            contents: bytemuck::bytes_of(&bg_uniform),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let bg_uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("bg_uniform_bg"),
+            layout: &bg_uniform_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: bg_uniform_buffer.as_entire_binding(),
+            }],
+        });
+
         Self {
             pipeline,
             pipeline_inside,
+            bg_pipeline,
+            bg_uniform_buffer,
+            bg_uniform_bind_group,
+            bg_texture: None,
             inside_view: false,
             scene_buffer,
             scene_bind_group,
@@ -566,6 +709,121 @@ impl SceneRenderer {
             .unwrap_or(0)
     }
 
+    pub fn last_bg_generation(&self) -> u64 {
+        self.bg_texture
+            .as_ref()
+            .map(|t| t.last_generation)
+            .unwrap_or(0)
+    }
+
+    pub fn upload_bg_frame(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &DecodedFrame,
+    ) {
+        let recreate = self
+            .bg_texture
+            .as_ref()
+            .map(|t| t.width != frame.width || t.height != frame.height)
+            .unwrap_or(true);
+
+        if recreate {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("bg_tex"),
+                size: wgpu::Extent3d {
+                    width: frame.width,
+                    height: frame.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bg_tex_bg"),
+                layout: &self.tex_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &frame.rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(frame.width * 4),
+                    rows_per_image: Some(frame.height),
+                },
+                wgpu::Extent3d {
+                    width: frame.width,
+                    height: frame.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.bg_texture = Some(GpuVideoTexture {
+                _texture: texture,
+                bind_group,
+                width: frame.width,
+                height: frame.height,
+                last_generation: frame.generation,
+            });
+        } else if let Some(entry) = self.bg_texture.as_mut() {
+            if frame.generation != entry.last_generation {
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &entry._texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &frame.rgba,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(frame.width * 4),
+                        rows_per_image: Some(frame.height),
+                    },
+                    wgpu::Extent3d {
+                        width: frame.width,
+                        height: frame.height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                entry.last_generation = frame.generation;
+            }
+        }
+    }
+
+    pub fn clear_bg(&mut self) {
+        self.bg_texture = None;
+    }
+
+    pub fn set_bg_uniform(&self, queue: &wgpu::Queue, tex_aspect: f32, viewport_aspect: f32) {
+        let bg_uniform = BgUniform {
+            tex_aspect,
+            viewport_aspect,
+            _pad0: 0.0,
+            _pad1: 0.0,
+        };
+        queue.write_buffer(&self.bg_uniform_buffer, 0, bytemuck::bytes_of(&bg_uniform));
+    }
+
     pub fn retain_videos(&mut self, active_ids: &[u64]) {
         self.textures.retain(|id, _| active_ids.contains(id));
     }
@@ -670,6 +928,13 @@ impl SceneRenderer {
     }
 
     pub fn draw<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>) {
+        if let Some(bg_tex) = &self.bg_texture {
+            render_pass.set_pipeline(&self.bg_pipeline);
+            render_pass.set_bind_group(0, &self.bg_uniform_bind_group, &[]);
+            render_pass.set_bind_group(1, &bg_tex.bind_group, &[]);
+            render_pass.draw(0..3, 0..1);
+        }
+
         let (Some(vb), Some(ib)) = (&self.vertex_buffer, &self.index_buffer) else {
             return;
         };
@@ -787,6 +1052,9 @@ pub struct SceneCallback {
     pub frame_updates: Vec<FrameUpdate>,
     pub active_video_ids: Vec<u64>,
     pub viewport_px: [u32; 2],
+    pub bg_enabled: bool,
+    pub bg_tex_aspect: f32,
+    pub bg_frame_update: Option<DecodedFrame>,
 }
 
 impl egui_wgpu::CallbackTrait for SceneCallback {
@@ -801,6 +1069,30 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
         let Some(renderer) = resources.get_mut::<SceneRenderer>() else {
             return Vec::new();
         };
+
+        if !self.bg_enabled {
+            renderer.clear_bg();
+        } else {
+            if let Some(bg_frame) = &self.bg_frame_update {
+                renderer.upload_bg_frame(device, queue, bg_frame);
+            }
+            let viewport_aspect = if self.viewport_px[1] == 0 {
+                1.0
+            } else {
+                self.viewport_px[0] as f32 / self.viewport_px[1] as f32
+            };
+            let bg_uniform = BgUniform {
+                tex_aspect: self.bg_tex_aspect,
+                viewport_aspect,
+                _pad0: 0.0,
+                _pad1: 0.0,
+            };
+            queue.write_buffer(
+                &renderer.bg_uniform_buffer,
+                0,
+                bytemuck::bytes_of(&bg_uniform),
+            );
+        }
 
         renderer.prepare_frame(
             device,
@@ -831,6 +1123,14 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
         let Some(renderer) = resources.get::<SceneRenderer>() else {
             return;
         };
+
+        if let Some(bg_tex) = &renderer.bg_texture {
+            render_pass.set_pipeline(&renderer.bg_pipeline);
+            render_pass.set_bind_group(0, &renderer.bg_uniform_bind_group, &[]);
+            render_pass.set_bind_group(1, &bg_tex.bind_group, &[]);
+            render_pass.draw(0..3, 0..1);
+        }
+
         let (Some(vb), Some(ib)) = (&renderer.vertex_buffer, &renderer.index_buffer) else {
             return;
         };
