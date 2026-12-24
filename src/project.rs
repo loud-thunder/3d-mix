@@ -96,6 +96,49 @@ impl CurvedWrapMode {
     }
 }
 
+pub const DEFAULT_CAMERA_DISTANCE: f32 = 4.2;
+pub const MIN_CAMERA_DISTANCE: f32 = 1.8;
+pub const MAX_CAMERA_DISTANCE: f32 = 12.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LightingSettings {
+    pub ambient: f32,
+    pub diffuse: f32,
+    pub azimuth_deg: f32,
+    pub elevation_deg: f32,
+    pub specular_strength: f32,
+    pub shininess: f32,
+    pub light_color: [f32; 3],
+}
+
+impl Default for LightingSettings {
+    fn default() -> Self {
+        Self {
+            ambient: 0.72,
+            diffuse: 0.28,
+            azimuth_deg: 36.87,
+            elevation_deg: 45.0,
+            specular_strength: 0.2,
+            shininess: 32.0,
+            light_color: [1.0, 1.0, 1.0],
+        }
+    }
+}
+
+impl LightingSettings {
+    pub fn direction(&self) -> [f32; 3] {
+        let az = self.azimuth_deg.to_radians();
+        let el = self.elevation_deg.to_radians();
+        let cos_el = el.cos();
+        [cos_el * az.sin(), el.sin(), cos_el * az.cos()]
+    }
+}
+
+fn default_camera_distance() -> f32 {
+    DEFAULT_CAMERA_DISTANCE
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectFile {
     pub version: u32,
@@ -103,6 +146,10 @@ pub struct ProjectFile {
     pub fit_mode: FitMode,
     pub wrap_mode: CurvedWrapMode,
     pub auto_rotate: bool,
+    #[serde(default = "default_camera_distance")]
+    pub camera_distance: f32,
+    #[serde(default)]
+    pub lighting: LightingSettings,
     pub videos: Vec<PathBuf>,
     pub face_assignments: Vec<Option<usize>>,
 }
@@ -115,6 +162,8 @@ impl Default for ProjectFile {
             fit_mode: FitMode::Cover,
             wrap_mode: CurvedWrapMode::Tiles,
             auto_rotate: true,
+            camera_distance: DEFAULT_CAMERA_DISTANCE,
+            lighting: LightingSettings::default(),
             videos: Vec::new(),
             face_assignments: vec![None; ShapeKind::Cube.default_face_count()],
         }
@@ -166,12 +215,23 @@ mod tests {
 
     #[test]
     fn project_file_round_trips_json() {
+        let lighting = LightingSettings {
+            ambient: 0.5,
+            diffuse: 0.8,
+            azimuth_deg: -45.0,
+            elevation_deg: 30.0,
+            specular_strength: 0.6,
+            shininess: 64.0,
+            light_color: [1.0, 0.9, 0.8],
+        };
         let project = ProjectFile {
             version: 1,
             shape: ShapeKind::HexagonalPrism,
             fit_mode: FitMode::Contain,
             wrap_mode: CurvedWrapMode::Bands,
             auto_rotate: false,
+            camera_distance: 6.5,
+            lighting,
             videos: vec![PathBuf::from("a.mp4"), PathBuf::from("b.mov")],
             face_assignments: vec![Some(0), Some(1), Some(0), None],
         };
@@ -181,7 +241,25 @@ mod tests {
         assert_eq!(decoded.fit_mode, FitMode::Contain);
         assert_eq!(decoded.wrap_mode, CurvedWrapMode::Bands);
         assert!(!decoded.auto_rotate);
+        assert!((decoded.camera_distance - 6.5).abs() < 1e-5);
+        assert_eq!(decoded.lighting, lighting);
         assert_eq!(decoded.videos.len(), 2);
         assert_eq!(decoded.face_assignments, vec![Some(0), Some(1), Some(0), None]);
+    }
+
+    #[test]
+    fn project_file_defaults_missing_camera_and_lighting() {
+        let legacy_json = r#"{
+            "version": 1,
+            "shape": "Cube",
+            "fit_mode": "Cover",
+            "wrap_mode": "Tiles",
+            "auto_rotate": true,
+            "videos": [],
+            "face_assignments": [null, null, null, null, null, null]
+        }"#;
+        let decoded: ProjectFile = serde_json::from_str(legacy_json).expect("deserialize legacy");
+        assert!((decoded.camera_distance - DEFAULT_CAMERA_DISTANCE).abs() < 1e-5);
+        assert_eq!(decoded.lighting, LightingSettings::default());
     }
 }
