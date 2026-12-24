@@ -1,4 +1,8 @@
 mod app;
+mod geometry;
+mod project;
+mod renderer;
+mod video;
 
 use app::MixApp;
 use eframe::egui;
@@ -11,12 +15,13 @@ fn main() -> eframe::Result<()> {
             .with_title("3D Mix")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([900.0, 600.0]),
+        depth_buffer: 32,
         ..Default::default()
     };
 
     eframe::run_native(
         "3D Mix",
         options,
-        Box::new(|_cc| Ok(Box::new(MixApp::new(initial_path)))),
+        Box::new(|cc| Ok(Box::new(MixApp::new(cc, initial_path)))),
     )
 }
