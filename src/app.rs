@@ -4,11 +4,12 @@ use crate::export::{
 };
 use crate::geometry::{build_mesh, MeshData};
 use crate::project::{
-    auto_assign_faces, load_project, save_project, CurvedWrapMode, FitMode, LightingSettings,
-    ProjectFile, ShapeKind, DEFAULT_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE, MIN_CAMERA_DISTANCE,
+    auto_assign_faces, load_project, save_project, BackgroundKind, CurvedWrapMode, FitMode,
+    LightingSettings, ProjectFile, ShapeKind, DEFAULT_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE,
+    MIN_CAMERA_DISTANCE,
 };
 use crate::renderer::{DrawGroupSpec, FrameUpdate, SceneCallback, SceneRenderer};
-use crate::video::{check_ffmpeg_available, VideoStream};
+use crate::video::{check_ffmpeg_available, load_image_frame, DecodedFrame, VideoStream};
 use eframe::egui;
 use eframe::egui_wgpu;
 use std::path::{Path, PathBuf};
@@ -45,6 +46,12 @@ pub struct MixApp {
     pitch: f32,
     camera_distance: f32,
     lighting: LightingSettings,
+    bg_kind: BackgroundKind,
+    bg_path: Option<PathBuf>,
+    bg_video: Option<VideoStream>,
+    bg_image: Option<(DecodedFrame, f32)>,
+    bg_image_pending_upload: bool,
+    bg_generation_seq: u64,
     next_video_id: u64,
     videos: Vec<VideoStream>,
     face_assignments: Vec<Option<usize>>,
@@ -90,6 +97,12 @@ impl MixApp {
             pitch: 0.35,
             camera_distance: DEFAULT_CAMERA_DISTANCE,
             lighting: LightingSettings::default(),
+            bg_kind: BackgroundKind::None,
+            bg_path: None,
+            bg_video: None,
+            bg_image: None,
+            bg_image_pending_upload: false,
+            bg_generation_seq: 1,
             next_video_id: 1,
             videos: Vec::new(),
             face_assignments,
@@ -194,6 +207,59 @@ impl MixApp {
         for v in &self.videos {
             v.set_playing(self.playing);
         }
+        if let Some(bg) = &self.bg_video {
+            bg.set_playing(self.playing);
+        }
+    }
+
+    fn set_background_image(&mut self, path: PathBuf) {
+        match load_image_frame(&path) {
+            Ok((mut frame, meta)) => {
+                self.bg_generation_seq += 1;
+                frame.generation = self.bg_generation_seq;
+                self.bg_video = None;
+                self.bg_image = Some((frame, meta.aspect()));
+                self.bg_image_pending_upload = true;
+                self.bg_kind = BackgroundKind::Image;
+                self.bg_path = Some(path.clone());
+                self.status_message = Some(format!(
+                    "Background image loaded: {}",
+                    path.file_name().and_then(|n| n.to_str()).unwrap_or("image")
+                ));
+            }
+            Err(err) => {
+                self.status_message = Some(format!("Failed to load background image: {err}"));
+            }
+        }
+    }
+
+    fn set_background_video(&mut self, path: PathBuf, ctx: &egui::Context) {
+        let id = self.next_video_id;
+        self.next_video_id += 1;
+        match VideoStream::open(id, path.clone(), ctx.clone(), self.playing) {
+            Ok(stream) => {
+                self.bg_image = None;
+                self.bg_image_pending_upload = false;
+                self.bg_video = Some(stream);
+                self.bg_kind = BackgroundKind::Video;
+                self.bg_path = Some(path.clone());
+                self.status_message = Some(format!(
+                    "Background video loaded: {}",
+                    path.file_name().and_then(|n| n.to_str()).unwrap_or("video")
+                ));
+            }
+            Err(err) => {
+                self.status_message = Some(format!("Failed to load background video: {err}"));
+            }
+        }
+    }
+
+    fn clear_background(&mut self) {
+        self.bg_kind = BackgroundKind::None;
+        self.bg_path = None;
+        self.bg_video = None;
+        self.bg_image = None;
+        self.bg_image_pending_upload = false;
     }
 
     fn current_project(&self) -> ProjectFile {
@@ -206,6 +272,8 @@ impl MixApp {
             inside_view: self.inside_view,
             camera_distance: self.camera_distance,
             lighting: self.lighting,
+            background_kind: self.bg_kind,
+            background_path: self.bg_path.clone(),
             videos: self.videos.iter().map(|v| v.path.clone()).collect(),
             face_assignments: self.face_assignments.clone(),
         }
@@ -223,6 +291,16 @@ impl MixApp {
                     .camera_distance
                     .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
                 self.lighting = project.lighting;
+                self.clear_background();
+                if let Some(bg_path) = &project.background_path {
+                    if bg_path.exists() {
+                        match project.background_kind {
+                            BackgroundKind::Image => self.set_background_image(bg_path.clone()),
+                            BackgroundKind::Video => self.set_background_video(bg_path.clone(), ctx),
+                            BackgroundKind::None => {}
+                        }
+                    }
+                }
                 self.videos.clear();
                 let mut missing = 0usize;
                 for vpath in &project.videos {
@@ -515,6 +593,53 @@ impl MixApp {
                         self.lighting = LightingSettings::default();
                     }
 
+                    ui.separator();
+                    ui.heading("Background");
+                    match &self.bg_path {
+                        Some(p) => {
+                            let kind_label = match self.bg_kind {
+                                BackgroundKind::Image => "HDR / Image",
+                                BackgroundKind::Video => "Video",
+                                BackgroundKind::None => "None",
+                            };
+                            let fname = p
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("background");
+                            ui.label(format!("{kind_label}: {fname}"));
+                        }
+                        None => {
+                            ui.label("Default solid background");
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Upload HDR / Image...").clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter(
+                                    "HDR / Image",
+                                    &["hdr", "exr", "png", "jpg", "jpeg", "webp"],
+                                )
+                                .pick_file()
+                            {
+                                self.set_background_image(path);
+                            }
+                        }
+                        if ui.button("Upload Video...").clicked() {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter(
+                                    "Video",
+                                    &["mp4", "mov", "webm", "mkv", "avi", "m4v", "gif"],
+                                )
+                                .pick_file()
+                            {
+                                self.set_background_video(path, ui.ctx());
+                            }
+                        }
+                    });
+                    if self.bg_kind != BackgroundKind::None && ui.button("Clear Background").clicked() {
+                        self.clear_background();
+                    }
+
                     if let Some(msg) = &self.status_message {
                         ui.separator();
                         ui.small(msg);
@@ -552,23 +677,28 @@ impl MixApp {
                 ctx.request_repaint();
             }
 
-            if self.playing && !self.videos.is_empty() {
+            if self.playing && (!self.videos.is_empty() || self.bg_video.is_some()) {
                 ctx.request_repaint();
             }
 
             let mut frame_updates = Vec::new();
+            let mut last_bg_gen = 0u64;
             if let Some(wgpu_state) = frame.wgpu_render_state() {
                 let guard = wgpu_state.renderer.read();
-                let last_gens: Vec<u64> = guard
+                let (last_gens, bg_gen): (Vec<u64>, u64) = guard
                     .callback_resources
                     .get::<SceneRenderer>()
                     .map(|r| {
-                        self.videos
-                            .iter()
-                            .map(|v| r.last_generation(v.id))
-                            .collect()
+                        (
+                            self.videos
+                                .iter()
+                                .map(|v| r.last_generation(v.id))
+                                .collect(),
+                            r.last_bg_generation(),
+                        )
                     })
-                    .unwrap_or_else(|| vec![0; self.videos.len()]);
+                    .unwrap_or_else(|| (vec![0; self.videos.len()], 0));
+                last_bg_gen = bg_gen;
                 drop(guard);
 
                 for (v, &last_gen) in self.videos.iter().zip(last_gens.iter()) {
@@ -580,6 +710,36 @@ impl MixApp {
                     }
                 }
             }
+
+            let (bg_enabled, bg_tex_aspect, bg_frame_update) = match self.bg_kind {
+                BackgroundKind::Image => {
+                    if let Some((frame, aspect)) = &self.bg_image {
+                        let upd = if self.bg_image_pending_upload {
+                            self.bg_image_pending_upload = false;
+                            Some(DecodedFrame {
+                                width: frame.width,
+                                height: frame.height,
+                                rgba: frame.rgba.clone(),
+                                generation: frame.generation,
+                            })
+                        } else {
+                            None
+                        };
+                        (true, *aspect, upd)
+                    } else {
+                        (false, 1.0, None)
+                    }
+                }
+                BackgroundKind::Video => {
+                    if let Some(bg_v) = &self.bg_video {
+                        let upd = bg_v.take_if_newer(last_bg_gen);
+                        (true, bg_v.metadata.aspect(), upd)
+                    } else {
+                        (false, 1.0, None)
+                    }
+                }
+                BackgroundKind::None => (false, 1.0, None),
+            };
 
             let group_specs: Vec<DrawGroupSpec> = self
                 .mesh
@@ -622,6 +782,9 @@ impl MixApp {
                 frame_updates,
                 active_video_ids: self.videos.iter().map(|v| v.id).collect(),
                 viewport_px,
+                bg_enabled,
+                bg_tex_aspect,
+                bg_frame_update,
             };
 
             ui.painter()
@@ -766,6 +929,11 @@ impl MixApp {
                         pitch: self.pitch,
                         camera_distance: self.camera_distance,
                         lighting: self.lighting,
+                        bg_kind: self.bg_kind,
+                        bg_path: self.bg_path.clone(),
+                        bg_video_width: self.bg_video.as_ref().map(|v| v.decode_width).unwrap_or(1280),
+                        bg_video_height: self.bg_video.as_ref().map(|v| v.decode_height).unwrap_or(720),
+                        bg_video_aspect: self.bg_video.as_ref().map(|v| v.metadata.aspect()).unwrap_or(16.0 / 9.0),
                         videos: self
                             .videos
                             .iter()

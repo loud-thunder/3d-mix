@@ -9,6 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const MAX_DECODE_DIM: u32 = 720;
+const MAX_BG_IMAGE_DIM: u32 = 1920;
 
 #[derive(Debug, Clone)]
 pub struct VideoMetadata {
@@ -97,11 +98,15 @@ pub fn parse_fps(raw: &str) -> f64 {
 }
 
 pub fn compute_decode_dimensions(width: u32, height: u32) -> (u32, u32) {
+    compute_scaled_dimensions(width, height, MAX_DECODE_DIM)
+}
+
+pub fn compute_scaled_dimensions(width: u32, height: u32, max_dim: u32) -> (u32, u32) {
     let w = width.max(2);
     let h = height.max(2);
     let max_side = w.max(h);
-    let (sw, sh) = if max_side > MAX_DECODE_DIM {
-        let scale = MAX_DECODE_DIM as f32 / max_side as f32;
+    let (sw, sh) = if max_side > max_dim {
+        let scale = max_dim as f32 / max_side as f32;
         (
             ((w as f32 * scale).round() as u32).max(2),
             ((h as f32 * scale).round() as u32).max(2),
@@ -113,6 +118,111 @@ pub fn compute_decode_dimensions(width: u32, height: u32) -> (u32, u32) {
     let ew = (sw / 2 * 2).max(2);
     let eh = (sh / 2 * 2).max(2);
     (ew, eh)
+}
+
+fn linear_hdr_to_srgb_u8(c: f32) -> u8 {
+    let c = c.max(0.0);
+    let mapped = c / (1.0 + c);
+    let srgb = if mapped <= 0.003_130_8 {
+        12.92 * mapped
+    } else {
+        1.055 * mapped.powf(1.0 / 2.4) - 0.055
+    };
+    (srgb.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// Decodes a single image (including HDR, EXR, PNG, JPG, WebP) into an RGBA frame.
+/// Uses the pure-Rust `image` crate for HDR/EXR (with Reinhard tone mapping + sRGB transfer)
+/// so OpenEXR compressions unsupported by ffmpeg still decode properly.
+pub fn load_image_frame(path: &Path) -> Result<(DecodedFrame, VideoMetadata), String> {
+    let is_hdr = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("hdr") || e.eq_ignore_ascii_case("exr"))
+        .unwrap_or(false);
+
+    if is_hdr {
+        let img = image::ImageReader::open(path)
+            .map_err(|e| format!("Failed to open {}: {e}", path.display()))?
+            .with_guessed_format()
+            .map_err(|e| format!("Failed to detect format for {}: {e}", path.display()))?
+            .decode()
+            .map_err(|e| format!("Failed to decode {}: {e}", path.display()))?;
+
+        let orig_w = img.width();
+        let orig_h = img.height();
+        let (width, height) = compute_scaled_dimensions(orig_w, orig_h, MAX_BG_IMAGE_DIM);
+        let rgb = img.into_rgb32f();
+        let resized = if rgb.width() != width || rgb.height() != height {
+            image::imageops::resize(&rgb, width, height, image::imageops::FilterType::Triangle)
+        } else {
+            rgb
+        };
+
+        let mut rgba = Vec::with_capacity((width as usize) * (height as usize) * 4);
+        for p in resized.pixels() {
+            rgba.push(linear_hdr_to_srgb_u8(p[0]));
+            rgba.push(linear_hdr_to_srgb_u8(p[1]));
+            rgba.push(linear_hdr_to_srgb_u8(p[2]));
+            rgba.push(255);
+        }
+
+        let frame = DecodedFrame {
+            width,
+            height,
+            rgba,
+            generation: 1,
+        };
+        let metadata = VideoMetadata {
+            width: orig_w,
+            height: orig_h,
+            fps: 1.0,
+            duration_secs: None,
+        };
+        return Ok((frame, metadata));
+    }
+
+    let metadata = probe_video(path)?;
+    let (width, height) = compute_scaled_dimensions(metadata.width, metadata.height, MAX_BG_IMAGE_DIM);
+    let vf = format!("scale={width}:{height}");
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            &vf,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "pipe:1",
+        ])
+        .output()
+        .map_err(|e| format!("Failed to run ffmpeg: {e}"))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("ffmpeg failed to decode {}: {stderr}", path.display()));
+    }
+
+    let expected = (width as usize) * (height as usize) * 4;
+    if output.stdout.len() < expected {
+        return Err(format!(
+            "Decoded image {} too small (got {} bytes, expected {expected})",
+            path.display(),
+            output.stdout.len()
+        ));
+    }
+
+    let frame = DecodedFrame {
+        width,
+        height,
+        rgba: output.stdout[..expected].to_vec(),
+        generation: 1,
+    };
+    Ok((frame, metadata))
 }
 
 pub fn probe_video(path: &Path) -> Result<VideoMetadata, String> {
