@@ -299,10 +299,10 @@ fn build_prism(sides: usize) -> MeshData {
         push_quad(
             &mut mesh,
             format!("Side {}", i + 1),
-            bottom[i],
             bottom[j],
-            top[j],
+            bottom[i],
             top[i],
+            top[j],
             side_aspect,
         );
     }
@@ -760,6 +760,35 @@ mod tests {
                     }
                     assert_eq!(expected_start, mesh.indices.len() as u32);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn prism_triangles_face_outward() {
+        for shape in [ShapeKind::TriangularPrism, ShapeKind::HexagonalPrism] {
+            let mesh = build_mesh(shape, 1, CurvedWrapMode::Tiles);
+            for tri in mesh.indices.chunks_exact(3) {
+                let v0 = &mesh.vertices[tri[0] as usize];
+                let v1 = &mesh.vertices[tri[1] as usize];
+                let v2 = &mesh.vertices[tri[2] as usize];
+
+                let p0 = Vec3::from_array(v0.position);
+                let p1 = Vec3::from_array(v1.position);
+                let p2 = Vec3::from_array(v2.position);
+
+                let centroid = (p0 + p1 + p2) / 3.0;
+                let geo_normal = (p1 - p0).cross(p2 - p0).normalize_or_zero();
+                let vert_normal = Vec3::from_array(v0.normal);
+
+                assert!(
+                    geo_normal.dot(centroid) > 0.0,
+                    "{shape:?} triangle has inward geometric normal: {geo_normal:?} at {centroid:?}"
+                );
+                assert!(
+                    vert_normal.dot(centroid) > 0.0,
+                    "{shape:?} triangle has inward vertex normal: {vert_normal:?} at {centroid:?}"
+                );
             }
         }
     }
