@@ -11,6 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+pub const MIN_EXPORT_DURATION_SECS: f32 = 1.0;
+pub const MAX_EXPORT_DURATION_SECS: f32 = 3600.0;
+
+pub fn compute_total_frames(duration_secs: f32, fps: u32) -> u32 {
+    let clamped = duration_secs.clamp(0.1, MAX_EXPORT_DURATION_SECS);
+    (clamped * fps.max(1) as f32).round().max(1.0) as u32
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExportQuality {
     High,
@@ -231,10 +239,7 @@ pub fn start_export(
     config: ExportConfig,
     ctx: egui::Context,
 ) -> ExportHandle {
-    let fps = config.fps.max(1);
-    let total_frames = ((config.duration_secs.max(0.1)) * fps as f32)
-        .round()
-        .max(1.0) as u32;
+    let total_frames = compute_total_frames(config.duration_secs, config.fps);
     let progress = Arc::new(Mutex::new(ExportProgress {
         current_frame: 0,
         total_frames,
@@ -548,5 +553,13 @@ mod tests {
         assert!(args.contains(&"28".to_string()));
         assert!(args.contains(&"+faststart".to_string()));
         assert_eq!(args.last().map(String::as_str), Some("out.mp4"));
+    }
+
+    #[test]
+    fn compute_total_frames_supports_one_hour_and_clamps() {
+        assert_eq!(compute_total_frames(3600.0, 30), 108_000);
+        assert_eq!(compute_total_frames(3600.0, 60), 216_000);
+        assert_eq!(compute_total_frames(5000.0, 30), 108_000);
+        assert!(compute_total_frames(0.0, 30) >= 1);
     }
 }
