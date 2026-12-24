@@ -146,6 +146,8 @@ pub struct ProjectFile {
     pub fit_mode: FitMode,
     pub wrap_mode: CurvedWrapMode,
     pub auto_rotate: bool,
+    #[serde(default)]
+    pub inside_view: bool,
     #[serde(default = "default_camera_distance")]
     pub camera_distance: f32,
     #[serde(default)]
@@ -162,6 +164,7 @@ impl Default for ProjectFile {
             fit_mode: FitMode::Cover,
             wrap_mode: CurvedWrapMode::Tiles,
             auto_rotate: true,
+            inside_view: false,
             camera_distance: DEFAULT_CAMERA_DISTANCE,
             lighting: LightingSettings::default(),
             videos: Vec::new(),
@@ -230,6 +233,7 @@ mod tests {
             fit_mode: FitMode::Contain,
             wrap_mode: CurvedWrapMode::Bands,
             auto_rotate: false,
+            inside_view: true,
             camera_distance: 6.5,
             lighting,
             videos: vec![PathBuf::from("a.mp4"), PathBuf::from("b.mov")],
@@ -241,6 +245,7 @@ mod tests {
         assert_eq!(decoded.fit_mode, FitMode::Contain);
         assert_eq!(decoded.wrap_mode, CurvedWrapMode::Bands);
         assert!(!decoded.auto_rotate);
+        assert!(decoded.inside_view);
         assert!((decoded.camera_distance - 6.5).abs() < 1e-5);
         assert_eq!(decoded.lighting, lighting);
         assert_eq!(decoded.videos.len(), 2);
