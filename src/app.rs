@@ -9,11 +9,19 @@ use crate::project::{
     DEFAULT_SPIN_SPEED, MAX_CAMERA_DISTANCE, MIN_CAMERA_DISTANCE,
 };
 use crate::renderer::{DrawGroupSpec, FrameUpdate, SceneCallback, SceneRenderer};
-use crate::video::{check_ffmpeg_available, load_image_frame, DecodedFrame, VideoStream};
+use crate::video::{
+    check_ffmpeg_available, clear_hdr_cache, load_image_frame, DecodedFrame, VideoMetadata,
+    VideoStream,
+};
 use eframe::egui;
 use eframe::egui_wgpu;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
+use std::thread;
+use std::time::Instant;
+
+type BgLoadResult = (u64, PathBuf, Result<(DecodedFrame, VideoMetadata), String>, f64);
 
 struct ExportUiState {
     width: u32,
@@ -58,6 +66,9 @@ pub struct MixApp {
     bg_video: Option<VideoStream>,
     bg_image: Option<(DecodedFrame, f32)>,
     bg_image_pending_upload: bool,
+    bg_load_rx: Option<Receiver<BgLoadResult>>,
+    bg_load_request_seq: u64,
+    bg_loading: bool,
     bg_generation_seq: u64,
     next_video_id: u64,
     videos: Vec<VideoStream>,
@@ -116,6 +127,9 @@ impl MixApp {
             bg_video: None,
             bg_image: None,
             bg_image_pending_upload: false,
+            bg_load_rx: None,
+            bg_load_request_seq: 0,
+            bg_loading: false,
             bg_generation_seq: 1,
             next_video_id: 1,
             videos: Vec::new(),
@@ -226,8 +240,42 @@ impl MixApp {
         }
     }
 
-    fn set_background_image(&mut self, path: PathBuf) {
-        match load_image_frame(&path) {
+    fn set_background_image(&mut self, path: PathBuf, ctx: &egui::Context) {
+        self.bg_load_request_seq += 1;
+        let req_id = self.bg_load_request_seq;
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("image")
+            .to_string();
+        let (tx, rx) = mpsc::channel();
+        self.bg_load_rx = Some(rx);
+        self.bg_loading = true;
+        self.status_message = Some(format!("Loading HDR / image: {name}..."));
+
+        let ctx_clone = ctx.clone();
+        thread::spawn(move || {
+            let start = Instant::now();
+            let result = load_image_frame(&path);
+            let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+            let _ = tx.send((req_id, path, result, elapsed_ms));
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn poll_background_load(&mut self) {
+        let Some(rx) = &self.bg_load_rx else {
+            return;
+        };
+        let Ok((req_id, path, result, elapsed_ms)) = rx.try_recv() else {
+            return;
+        };
+        self.bg_load_rx = None;
+        if req_id != self.bg_load_request_seq {
+            return;
+        }
+        self.bg_loading = false;
+        match result {
             Ok((mut frame, meta)) => {
                 self.bg_generation_seq += 1;
                 frame.generation = self.bg_generation_seq;
@@ -237,7 +285,7 @@ impl MixApp {
                 self.bg_kind = BackgroundKind::Image;
                 self.bg_path = Some(path.clone());
                 self.status_message = Some(format!(
-                    "Background image loaded: {}",
+                    "Background image loaded: {} ({elapsed_ms:.0} ms)",
                     path.file_name().and_then(|n| n.to_str()).unwrap_or("image")
                 ));
             }
@@ -321,7 +369,7 @@ impl MixApp {
                 if let Some(bg_path) = &project.background_path {
                     if bg_path.exists() {
                         match project.background_kind {
-                            BackgroundKind::Image => self.set_background_image(bg_path.clone()),
+                            BackgroundKind::Image => self.set_background_image(bg_path.clone(), ctx),
                             BackgroundKind::Video => self.set_background_video(bg_path.clone(), ctx),
                             BackgroundKind::None => {}
                         }
@@ -672,8 +720,20 @@ impl MixApp {
                             ui.label("Default solid background");
                         }
                     }
+                    if self.bg_loading {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Loading...");
+                        });
+                    }
                     ui.horizontal(|ui| {
-                        if ui.button("Upload HDR / Image...").clicked() {
+                        if ui
+                            .add_enabled(
+                                !self.bg_loading,
+                                egui::Button::new("Upload HDR / Image..."),
+                            )
+                            .clicked()
+                        {
                             if let Some(path) = rfd::FileDialog::new()
                                 .add_filter(
                                     "HDR / Image",
@@ -681,10 +741,13 @@ impl MixApp {
                                 )
                                 .pick_file()
                             {
-                                self.set_background_image(path);
+                                self.set_background_image(path, ui.ctx());
                             }
                         }
-                        if ui.button("Upload Video...").clicked() {
+                        if ui
+                            .add_enabled(!self.bg_loading, egui::Button::new("Upload Video..."))
+                            .clicked()
+                        {
                             if let Some(path) = rfd::FileDialog::new()
                                 .add_filter(
                                     "Video",
@@ -698,6 +761,19 @@ impl MixApp {
                     });
                     if self.bg_kind != BackgroundKind::None && ui.button("Clear Background").clicked() {
                         self.clear_background();
+                    }
+                    if ui
+                        .add_enabled(!self.bg_loading, egui::Button::new("Clear HDR Cache"))
+                        .clicked()
+                    {
+                        self.status_message = Some(match clear_hdr_cache() {
+                            Ok((0, _)) => "HDR cache is already empty.".to_string(),
+                            Ok((count, bytes)) => format!(
+                                "Cleared {count} cached HDR file(s) ({:.1} MB freed).",
+                                bytes as f64 / (1024.0 * 1024.0)
+                            ),
+                            Err(err) => format!("Failed to clear HDR cache: {err}"),
+                        });
                     }
                     ui.add(
                         egui::Slider::new(&mut self.bg_brightness, 0.0..=3.0).text("Brightness"),
@@ -1051,6 +1127,7 @@ impl MixApp {
 impl eframe::App for MixApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.poll_background_load();
         self.handle_dropped_files(&ctx);
         self.render_top_bar(ui);
         self.render_sidebar(ui);
