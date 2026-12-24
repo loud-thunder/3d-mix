@@ -110,8 +110,8 @@ const BG_SHADER_WGSL: &str = r#"
 struct BgUniform {
     tex_aspect: f32,
     viewport_aspect: f32,
-    _pad0: f32,
-    _pad1: f32,
+    brightness: f32,
+    offset_u: f32,
 };
 
 @group(0) @binding(0) var<uniform> bg: BgUniform;
@@ -150,8 +150,9 @@ fn fs_bg(in: BgOut) -> @location(0) vec4<f32> {
         let scale = ta / va;
         uv.y = (uv.y - 0.5) * scale + 0.5;
     }
-    let color = textureSample(bg_tex, bg_samp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)));
-    return vec4<f32>(color.rgb, 1.0);
+    uv.x = fract(uv.x + bg.offset_u);
+    let color = textureSample(bg_tex, bg_samp, vec2<f32>(uv.x, clamp(uv.y, 0.0, 1.0)));
+    return vec4<f32>(color.rgb * bg.brightness, 1.0);
 }
 "#;
 
@@ -160,8 +161,8 @@ fn fs_bg(in: BgOut) -> @location(0) vec4<f32> {
 struct BgUniform {
     tex_aspect: f32,
     viewport_aspect: f32,
-    _pad0: f32,
-    _pad1: f32,
+    brightness: f32,
+    offset_u: f32,
 }
 
 #[repr(C)]
@@ -544,8 +545,8 @@ impl SceneRenderer {
         let bg_uniform = BgUniform {
             tex_aspect: 1.0,
             viewport_aspect: 1.0,
-            _pad0: 0.0,
-            _pad1: 0.0,
+            brightness: 1.0,
+            offset_u: 0.0,
         };
         let bg_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("bg_uniform"),
@@ -814,12 +815,19 @@ impl SceneRenderer {
         self.bg_texture = None;
     }
 
-    pub fn set_bg_uniform(&self, queue: &wgpu::Queue, tex_aspect: f32, viewport_aspect: f32) {
+    pub fn set_bg_uniform(
+        &self,
+        queue: &wgpu::Queue,
+        tex_aspect: f32,
+        viewport_aspect: f32,
+        brightness: f32,
+        offset_u: f32,
+    ) {
         let bg_uniform = BgUniform {
             tex_aspect,
             viewport_aspect,
-            _pad0: 0.0,
-            _pad1: 0.0,
+            brightness,
+            offset_u,
         };
         queue.write_buffer(&self.bg_uniform_buffer, 0, bytemuck::bytes_of(&bg_uniform));
     }
@@ -1054,6 +1062,8 @@ pub struct SceneCallback {
     pub viewport_px: [u32; 2],
     pub bg_enabled: bool,
     pub bg_tex_aspect: f32,
+    pub bg_brightness: f32,
+    pub bg_offset_u: f32,
     pub bg_frame_update: Option<DecodedFrame>,
 }
 
@@ -1084,8 +1094,8 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
             let bg_uniform = BgUniform {
                 tex_aspect: self.bg_tex_aspect,
                 viewport_aspect,
-                _pad0: 0.0,
-                _pad1: 0.0,
+                brightness: self.bg_brightness,
+                offset_u: self.bg_offset_u,
             };
             queue.write_buffer(
                 &renderer.bg_uniform_buffer,

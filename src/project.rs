@@ -139,6 +139,39 @@ fn default_camera_distance() -> f32 {
     DEFAULT_CAMERA_DISTANCE
 }
 
+fn default_bg_brightness() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SpinDirection {
+    Left,
+    #[default]
+    Right,
+}
+
+impl SpinDirection {
+    pub fn sign(self) -> f32 {
+        match self {
+            SpinDirection::Left => -1.0,
+            SpinDirection::Right => 1.0,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            SpinDirection::Left => "Left",
+            SpinDirection::Right => "Right",
+        }
+    }
+}
+
+pub const DEFAULT_SPIN_SPEED: f32 = 0.45;
+
+fn default_spin_speed() -> f32 {
+    DEFAULT_SPIN_SPEED
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum BackgroundKind {
     #[default]
@@ -154,6 +187,10 @@ pub struct ProjectFile {
     pub fit_mode: FitMode,
     pub wrap_mode: CurvedWrapMode,
     pub auto_rotate: bool,
+    #[serde(default = "default_spin_speed")]
+    pub auto_rotate_speed: f32,
+    #[serde(default)]
+    pub auto_rotate_direction: SpinDirection,
     #[serde(default)]
     pub inside_view: bool,
     #[serde(default = "default_camera_distance")]
@@ -164,6 +201,14 @@ pub struct ProjectFile {
     pub background_kind: BackgroundKind,
     #[serde(default)]
     pub background_path: Option<PathBuf>,
+    #[serde(default = "default_bg_brightness")]
+    pub background_brightness: f32,
+    #[serde(default)]
+    pub spin_hdr: bool,
+    #[serde(default = "default_spin_speed")]
+    pub hdr_spin_speed: f32,
+    #[serde(default)]
+    pub hdr_spin_direction: SpinDirection,
     pub videos: Vec<PathBuf>,
     pub face_assignments: Vec<Option<usize>>,
 }
@@ -176,11 +221,17 @@ impl Default for ProjectFile {
             fit_mode: FitMode::Cover,
             wrap_mode: CurvedWrapMode::Tiles,
             auto_rotate: true,
+            auto_rotate_speed: DEFAULT_SPIN_SPEED,
+            auto_rotate_direction: SpinDirection::Right,
             inside_view: false,
             camera_distance: DEFAULT_CAMERA_DISTANCE,
             lighting: LightingSettings::default(),
             background_kind: BackgroundKind::None,
             background_path: None,
+            background_brightness: 1.0,
+            spin_hdr: false,
+            hdr_spin_speed: DEFAULT_SPIN_SPEED,
+            hdr_spin_direction: SpinDirection::Right,
             videos: Vec::new(),
             face_assignments: vec![None; ShapeKind::Cube.default_face_count()],
         }
@@ -247,11 +298,17 @@ mod tests {
             fit_mode: FitMode::Contain,
             wrap_mode: CurvedWrapMode::Bands,
             auto_rotate: false,
+            auto_rotate_speed: 1.2,
+            auto_rotate_direction: SpinDirection::Left,
             inside_view: true,
             camera_distance: 6.5,
             lighting,
             background_kind: BackgroundKind::Image,
             background_path: Some(PathBuf::from("sky.hdr")),
+            background_brightness: 1.0,
+            spin_hdr: true,
+            hdr_spin_speed: 0.8,
+            hdr_spin_direction: SpinDirection::Left,
             videos: vec![PathBuf::from("a.mp4"), PathBuf::from("b.mov")],
             face_assignments: vec![Some(0), Some(1), Some(0), None],
         };
@@ -261,6 +318,11 @@ mod tests {
         assert_eq!(decoded.fit_mode, FitMode::Contain);
         assert_eq!(decoded.wrap_mode, CurvedWrapMode::Bands);
         assert!(!decoded.auto_rotate);
+        assert!((decoded.auto_rotate_speed - 1.2).abs() < 1e-5);
+        assert_eq!(decoded.auto_rotate_direction, SpinDirection::Left);
+        assert!(decoded.spin_hdr);
+        assert!((decoded.hdr_spin_speed - 0.8).abs() < 1e-5);
+        assert_eq!(decoded.hdr_spin_direction, SpinDirection::Left);
         assert!(decoded.inside_view);
         assert!((decoded.camera_distance - 6.5).abs() < 1e-5);
         assert_eq!(decoded.lighting, lighting);
@@ -282,5 +344,9 @@ mod tests {
         let decoded: ProjectFile = serde_json::from_str(legacy_json).expect("deserialize legacy");
         assert!((decoded.camera_distance - DEFAULT_CAMERA_DISTANCE).abs() < 1e-5);
         assert_eq!(decoded.lighting, LightingSettings::default());
+        assert!((decoded.auto_rotate_speed - DEFAULT_SPIN_SPEED).abs() < 1e-5);
+        assert_eq!(decoded.auto_rotate_direction, SpinDirection::Right);
+        assert!((decoded.hdr_spin_speed - DEFAULT_SPIN_SPEED).abs() < 1e-5);
+        assert_eq!(decoded.hdr_spin_direction, SpinDirection::Right);
     }
 }
