@@ -91,10 +91,15 @@ pub struct ExportConfig {
     pub bg_kind: BackgroundKind,
     pub bg_path: Option<PathBuf>,
     pub bg_brightness: f32,
+    pub bg_zoom: f32,
     pub spin_hdr: bool,
     pub hdr_spin_speed: f32,
     pub hdr_spin_direction: SpinDirection,
     pub initial_hdr_yaw: f32,
+    pub spin_hdr_y: bool,
+    pub hdr_spin_y_speed: f32,
+    pub hdr_spin_y_direction: SpinDirection,
+    pub initial_hdr_pitch: f32,
     pub bg_video_width: u32,
     pub bg_video_height: u32,
     pub bg_video_aspect: f32,
@@ -428,6 +433,12 @@ fn run_export(
         } else {
             config.initial_hdr_yaw
         };
+        let hdr_pitch = if config.spin_hdr_y {
+            config.initial_hdr_pitch
+                + t * config.hdr_spin_y_speed * config.hdr_spin_y_direction.sign()
+        } else {
+            config.initial_hdr_pitch
+        };
         if config.bg_kind != BackgroundKind::None {
             renderer.set_bg_uniform(
                 queue,
@@ -435,6 +446,8 @@ fn run_export(
                 viewport_aspect,
                 config.bg_brightness,
                 hdr_yaw / std::f32::consts::TAU,
+                hdr_pitch / std::f32::consts::TAU,
+                config.bg_zoom,
             );
         }
 
@@ -608,10 +621,15 @@ mod tests {
             bg_kind: BackgroundKind::None,
             bg_path: None,
             bg_brightness: 1.0,
+            bg_zoom: 1.0,
             spin_hdr: false,
             hdr_spin_speed: 0.45,
             hdr_spin_direction: SpinDirection::Right,
             initial_hdr_yaw: 0.0,
+            spin_hdr_y: false,
+            hdr_spin_y_speed: 0.45,
+            hdr_spin_y_direction: SpinDirection::Right,
+            initial_hdr_pitch: 0.0,
             bg_video_width: 1280,
             bg_video_height: 720,
             bg_video_aspect: 16.0 / 9.0,

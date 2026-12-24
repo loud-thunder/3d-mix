@@ -112,6 +112,10 @@ struct BgUniform {
     viewport_aspect: f32,
     brightness: f32,
     offset_u: f32,
+    offset_v: f32,
+    zoom: f32,
+    _pad0: f32,
+    _pad1: f32,
 };
 
 @group(0) @binding(0) var<uniform> bg: BgUniform;
@@ -150,8 +154,11 @@ fn fs_bg(in: BgOut) -> @location(0) vec4<f32> {
         let scale = ta / va;
         uv.y = (uv.y - 0.5) * scale + 0.5;
     }
+    let z = max(bg.zoom, 0.001);
+    uv = (uv - 0.5) / z + 0.5;
     uv.x = fract(uv.x + bg.offset_u);
-    let color = textureSample(bg_tex, bg_samp, vec2<f32>(uv.x, clamp(uv.y, 0.0, 1.0)));
+    uv.y = fract(uv.y + bg.offset_v);
+    let color = textureSample(bg_tex, bg_samp, vec2<f32>(uv.x, uv.y));
     return vec4<f32>(color.rgb * bg.brightness, 1.0);
 }
 "#;
@@ -163,6 +170,9 @@ struct BgUniform {
     viewport_aspect: f32,
     brightness: f32,
     offset_u: f32,
+    offset_v: f32,
+    zoom: f32,
+    _pad: [f32; 2],
 }
 
 #[repr(C)]
@@ -547,6 +557,9 @@ impl SceneRenderer {
             viewport_aspect: 1.0,
             brightness: 1.0,
             offset_u: 0.0,
+            offset_v: 0.0,
+            zoom: 1.0,
+            _pad: [0.0; 2],
         };
         let bg_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("bg_uniform"),
@@ -822,12 +835,17 @@ impl SceneRenderer {
         viewport_aspect: f32,
         brightness: f32,
         offset_u: f32,
+        offset_v: f32,
+        zoom: f32,
     ) {
         let bg_uniform = BgUniform {
             tex_aspect,
             viewport_aspect,
             brightness,
             offset_u,
+            offset_v,
+            zoom,
+            _pad: [0.0; 2],
         };
         queue.write_buffer(&self.bg_uniform_buffer, 0, bytemuck::bytes_of(&bg_uniform));
     }
@@ -1064,6 +1082,8 @@ pub struct SceneCallback {
     pub bg_tex_aspect: f32,
     pub bg_brightness: f32,
     pub bg_offset_u: f32,
+    pub bg_offset_v: f32,
+    pub bg_zoom: f32,
     pub bg_frame_update: Option<DecodedFrame>,
 }
 
@@ -1096,6 +1116,9 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
                 viewport_aspect,
                 brightness: self.bg_brightness,
                 offset_u: self.bg_offset_u,
+                offset_v: self.bg_offset_v,
+                zoom: self.bg_zoom,
+                _pad: [0.0; 2],
             };
             queue.write_buffer(
                 &renderer.bg_uniform_buffer,

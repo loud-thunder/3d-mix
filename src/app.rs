@@ -43,6 +43,9 @@ impl Default for ExportUiState {
     }
 }
 
+const MIN_BG_ZOOM: f32 = 0.25;
+const MAX_BG_ZOOM: f32 = 4.0;
+
 pub struct MixApp {
     shape: ShapeKind,
     fit_mode: FitMode,
@@ -59,10 +62,15 @@ pub struct MixApp {
     bg_kind: BackgroundKind,
     bg_path: Option<PathBuf>,
     bg_brightness: f32,
+    bg_zoom: f32,
     spin_hdr: bool,
     hdr_spin_speed: f32,
     hdr_spin_direction: SpinDirection,
     hdr_yaw: f32,
+    spin_hdr_y: bool,
+    hdr_spin_y_speed: f32,
+    hdr_spin_y_direction: SpinDirection,
+    hdr_pitch: f32,
     bg_video: Option<VideoStream>,
     bg_image: Option<(DecodedFrame, f32)>,
     bg_image_pending_upload: bool,
@@ -120,10 +128,15 @@ impl MixApp {
             bg_kind: BackgroundKind::None,
             bg_path: None,
             bg_brightness: 1.0,
+            bg_zoom: 1.0,
             spin_hdr: false,
             hdr_spin_speed: DEFAULT_SPIN_SPEED,
             hdr_spin_direction: SpinDirection::Right,
             hdr_yaw: 0.0,
+            spin_hdr_y: false,
+            hdr_spin_y_speed: DEFAULT_SPIN_SPEED,
+            hdr_spin_y_direction: SpinDirection::Right,
+            hdr_pitch: 0.0,
             bg_video: None,
             bg_image: None,
             bg_image_pending_upload: false,
@@ -339,9 +352,13 @@ impl MixApp {
             background_kind: self.bg_kind,
             background_path: self.bg_path.clone(),
             background_brightness: self.bg_brightness,
+            background_zoom: self.bg_zoom,
             spin_hdr: self.spin_hdr,
             hdr_spin_speed: self.hdr_spin_speed,
             hdr_spin_direction: self.hdr_spin_direction,
+            spin_hdr_y: self.spin_hdr_y,
+            hdr_spin_y_speed: self.hdr_spin_y_speed,
+            hdr_spin_y_direction: self.hdr_spin_y_direction,
             videos: self.videos.iter().map(|v| v.path.clone()).collect(),
             face_assignments: self.face_assignments.clone(),
         }
@@ -362,9 +379,13 @@ impl MixApp {
                     .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
                 self.lighting = project.lighting;
                 self.bg_brightness = project.background_brightness;
+                self.bg_zoom = project.background_zoom.clamp(MIN_BG_ZOOM, MAX_BG_ZOOM);
                 self.spin_hdr = project.spin_hdr;
                 self.hdr_spin_speed = project.hdr_spin_speed;
                 self.hdr_spin_direction = project.hdr_spin_direction;
+                self.spin_hdr_y = project.spin_hdr_y;
+                self.hdr_spin_y_speed = project.hdr_spin_y_speed;
+                self.hdr_spin_y_direction = project.hdr_spin_y_direction;
                 self.clear_background();
                 if let Some(bg_path) = &project.background_path {
                     if bg_path.exists() {
@@ -630,6 +651,8 @@ impl MixApp {
                         self.yaw = 0.65;
                         self.pitch = 0.35;
                         self.hdr_yaw = 0.0;
+                        self.hdr_pitch = 0.0;
+                        self.bg_zoom = 1.0;
                         self.camera_distance = DEFAULT_CAMERA_DISTANCE;
                     }
 
@@ -667,6 +690,22 @@ impl MixApp {
                                 dir.display_name(),
                             );
                         }
+                    });
+                    ui.add_space(4.0);
+                    ui.checkbox(&mut self.spin_hdr_y, "Spin HDR Y");
+                    ui.add(
+                        egui::Slider::new(&mut self.hdr_spin_y_speed, 0.0..=3.0)
+                            .suffix(" rad/s")
+                            .text("HDR Y Speed"),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("HDR Y Dir:");
+                        ui.selectable_value(&mut self.hdr_spin_y_direction, SpinDirection::Left, "Up");
+                        ui.selectable_value(
+                            &mut self.hdr_spin_y_direction,
+                            SpinDirection::Right,
+                            "Down",
+                        );
                     });
 
                     ui.separator();
@@ -778,6 +817,11 @@ impl MixApp {
                     ui.add(
                         egui::Slider::new(&mut self.bg_brightness, 0.0..=3.0).text("Brightness"),
                     );
+                    ui.add(
+                        egui::Slider::new(&mut self.bg_zoom, MIN_BG_ZOOM..=MAX_BG_ZOOM)
+                            .suffix("x")
+                            .text("Zoom"),
+                    );
 
                     if let Some(msg) = &self.status_message {
                         ui.separator();
@@ -793,24 +837,35 @@ impl MixApp {
             let (rect, response) =
                 ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
 
+            let shift_down = ctx.input(|i| i.modifiers.shift);
             if response.hovered() {
                 let scroll_y = ctx.input(|i| i.smooth_scroll_delta.y);
                 if scroll_y.abs() > 0.01 {
-                    self.camera_distance = (self.camera_distance - scroll_y * 0.008)
-                        .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
+                    if shift_down {
+                        self.bg_zoom = (self.bg_zoom * (1.0 + scroll_y * 0.002))
+                            .clamp(MIN_BG_ZOOM, MAX_BG_ZOOM);
+                    } else {
+                        self.camera_distance = (self.camera_distance - scroll_y * 0.008)
+                            .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
+                    }
                 }
                 let zoom_delta = ctx.input(|i| i.zoom_delta());
                 if (zoom_delta - 1.0).abs() > 0.001 {
-                    self.camera_distance = (self.camera_distance / zoom_delta)
-                        .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
+                    if shift_down {
+                        self.bg_zoom =
+                            (self.bg_zoom * zoom_delta).clamp(MIN_BG_ZOOM, MAX_BG_ZOOM);
+                    } else {
+                        self.camera_distance = (self.camera_distance / zoom_delta)
+                            .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
+                    }
                 }
             }
 
-            let shift_down = ctx.input(|i| i.modifiers.shift);
             if response.dragged() {
                 let delta = response.drag_delta();
                 if shift_down {
                     self.hdr_yaw += delta.x * 0.01;
+                    self.hdr_pitch += delta.y * 0.01;
                 } else {
                     self.yaw += delta.x * 0.01;
                     self.pitch = (self.pitch + delta.y * 0.01).clamp(-1.48, 1.48);
@@ -824,6 +879,10 @@ impl MixApp {
             }
             if self.spin_hdr && !(response.dragged() && shift_down) {
                 self.hdr_yaw += dt * self.hdr_spin_speed * self.hdr_spin_direction.sign();
+                animating = true;
+            }
+            if self.spin_hdr_y && !(response.dragged() && shift_down) {
+                self.hdr_pitch += dt * self.hdr_spin_y_speed * self.hdr_spin_y_direction.sign();
                 animating = true;
             }
             if animating {
@@ -939,6 +998,8 @@ impl MixApp {
                 bg_tex_aspect,
                 bg_brightness: self.bg_brightness,
                 bg_offset_u: self.hdr_yaw / std::f32::consts::TAU,
+                bg_offset_v: self.hdr_pitch / std::f32::consts::TAU,
+                bg_zoom: self.bg_zoom,
                 bg_frame_update,
             };
 
@@ -1089,10 +1150,15 @@ impl MixApp {
                         bg_kind: self.bg_kind,
                         bg_path: self.bg_path.clone(),
                         bg_brightness: self.bg_brightness,
+                        bg_zoom: self.bg_zoom,
                         spin_hdr: self.spin_hdr,
                         hdr_spin_speed: self.hdr_spin_speed,
                         hdr_spin_direction: self.hdr_spin_direction,
                         initial_hdr_yaw: self.hdr_yaw,
+                        spin_hdr_y: self.spin_hdr_y,
+                        hdr_spin_y_speed: self.hdr_spin_y_speed,
+                        hdr_spin_y_direction: self.hdr_spin_y_direction,
+                        initial_hdr_pitch: self.hdr_pitch,
                         bg_video_width: self.bg_video.as_ref().map(|v| v.decode_width).unwrap_or(1280),
                         bg_video_height: self.bg_video.as_ref().map(|v| v.decode_height).unwrap_or(720),
                         bg_video_aspect: self.bg_video.as_ref().map(|v| v.metadata.aspect()).unwrap_or(16.0 / 9.0),
