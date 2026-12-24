@@ -456,17 +456,6 @@ impl MixApp {
                     self.toggle_playing();
                 }
 
-                ui.checkbox(&mut self.auto_rotate, "Auto-Rotate");
-                ui.checkbox(&mut self.spin_hdr, "Spin HDR");
-                ui.checkbox(&mut self.inside_view, "Inside View");
-
-                if ui.button("Reset View").clicked() {
-                    self.yaw = 0.65;
-                    self.pitch = 0.35;
-                    self.hdr_yaw = 0.0;
-                    self.camera_distance = DEFAULT_CAMERA_DISTANCE;
-                }
-
                 ui.separator();
 
                 let export_enabled = self.ffmpeg_available && self.export_job.is_none();
@@ -588,6 +577,13 @@ impl MixApp {
                             .step_by(0.1),
                         );
                     });
+                    ui.checkbox(&mut self.inside_view, "Inside View");
+                    if ui.button("Reset View").clicked() {
+                        self.yaw = 0.65;
+                        self.pitch = 0.35;
+                        self.hdr_yaw = 0.0;
+                        self.camera_distance = DEFAULT_CAMERA_DISTANCE;
+                    }
 
                     ui.separator();
                     ui.heading("Motion");
