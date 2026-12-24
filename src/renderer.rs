@@ -1,5 +1,5 @@
 use crate::geometry::{MeshData, Vertex};
-use crate::project::FitMode;
+use crate::project::{FitMode, LightingSettings};
 use crate::video::DecodedFrame;
 use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::{self, wgpu};
@@ -13,6 +13,10 @@ const SHADER_WGSL: &str = r#"
 struct SceneUniform {
     mvp: mat4x4<f32>,
     model: mat4x4<f32>,
+    camera_pos: vec4<f32>,
+    light_dir: vec4<f32>,
+    light_color: vec4<f32>,   // rgb = color, a = specular_strength
+    light_params: vec4<f32>,  // x = ambient, y = diffuse, z = shininess, w = unused
 };
 
 struct GroupUniform {
@@ -37,14 +41,17 @@ struct VertexOut {
     @builtin(position) clip_pos: vec4<f32>,
     @location(0) world_normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
+    @location(2) world_pos: vec3<f32>,
 };
 
 @vertex
 fn vs_main(in: VertexIn) -> VertexOut {
     var out: VertexOut;
+    let wp = scene.model * vec4<f32>(in.position, 1.0);
     out.clip_pos = scene.mvp * vec4<f32>(in.position, 1.0);
     out.world_normal = (scene.model * vec4<f32>(in.normal, 0.0)).xyz;
     out.uv = in.uv;
+    out.world_pos = wp.xyz;
     return out;
 }
 
@@ -82,18 +89,57 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     }
 
     let n = normalize(in.world_normal);
-    let light_dir = normalize(vec3<f32>(0.45, 0.75, 0.6));
-    let diff = max(dot(n, light_dir), 0.0);
-    let shade = 0.72 + 0.28 * diff;
-    return vec4<f32>(base_color * shade, 1.0);
+    let l = normalize(scene.light_dir.xyz);
+    let v = normalize(scene.camera_pos.xyz - in.world_pos);
+    let h = normalize(l + v);
+    let diff = max(dot(n, l), 0.0);
+    let spec = pow(max(dot(n, h), 0.0), max(scene.light_params.z, 1.0));
+    let ambient = scene.light_params.x;
+    let diffuse = scene.light_params.y * diff;
+    let specular = scene.light_color.a * spec;
+    let lit = base_color * (ambient + diffuse * scene.light_color.rgb)
+            + scene.light_color.rgb * specular;
+    return vec4<f32>(lit, 1.0);
 }
 "#;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct SceneUniform {
-    mvp: [[f32; 4]; 4],
-    model: [[f32; 4]; 4],
+pub struct SceneUniform {
+    pub mvp: [[f32; 4]; 4],
+    pub model: [[f32; 4]; 4],
+    pub camera_pos: [f32; 4],
+    pub light_dir: [f32; 4],
+    pub light_color: [f32; 4],
+    pub light_params: [f32; 4],
+}
+
+pub fn build_scene_uniform(
+    yaw: f32,
+    pitch: f32,
+    camera_distance: f32,
+    aspect: f32,
+    lighting: &LightingSettings,
+) -> SceneUniform {
+    let model = Mat4::from_rotation_x(pitch) * Mat4::from_rotation_y(yaw);
+    let cam = Vec3::new(0.0, 0.0, camera_distance.max(0.5));
+    let view = Mat4::look_at_rh(cam, Vec3::ZERO, Vec3::Y);
+    let proj = Mat4::perspective_rh(45.0_f32.to_radians(), aspect.max(0.01), 0.1, 100.0);
+    let mvp = proj * view * model;
+    let dir = Vec3::from_array(lighting.direction()).normalize_or_zero();
+    SceneUniform {
+        mvp: mvp.to_cols_array_2d(),
+        model: model.to_cols_array_2d(),
+        camera_pos: [cam.x, cam.y, cam.z, 1.0],
+        light_dir: [dir.x, dir.y, dir.z, 0.0],
+        light_color: [
+            lighting.light_color[0],
+            lighting.light_color[1],
+            lighting.light_color[2],
+            lighting.specular_strength,
+        ],
+        light_params: [lighting.ambient, lighting.diffuse, lighting.shininess, 0.0],
+    }
 }
 
 #[repr(C)]
@@ -163,7 +209,7 @@ impl SceneRenderer {
             label: Some("scene_bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -272,10 +318,8 @@ impl SceneRenderer {
             cache: None,
         });
 
-        let scene_uniform = SceneUniform {
-            mvp: Mat4::IDENTITY.to_cols_array_2d(),
-            model: Mat4::IDENTITY.to_cols_array_2d(),
-        };
+        let scene_uniform =
+            build_scene_uniform(0.0, 0.0, 4.2, 1.0, &LightingSettings::default());
         let scene_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("scene_uniform"),
             contents: bytemuck::bytes_of(&scene_uniform),
@@ -320,7 +364,7 @@ impl SceneRenderer {
         }
     }
 
-    fn ensure_depth(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+    pub fn ensure_depth(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         let w = width.max(1);
         let h = height.max(1);
         if self.depth_size == [w, h] && self.depth_view.is_some() {
@@ -344,7 +388,7 @@ impl SceneRenderer {
         self.depth_size = [w, h];
     }
 
-    fn upload_video_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, upd: &FrameUpdate) {
+    pub fn upload_video_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, upd: &FrameUpdate) {
         let frame = &upd.frame;
         let recreate = self
             .textures
@@ -447,6 +491,128 @@ impl SceneRenderer {
     pub fn retain_videos(&mut self, active_ids: &[u64]) {
         self.textures.retain(|id, _| active_ids.contains(id));
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_frame(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        viewport_px: [u32; 2],
+        yaw: f32,
+        pitch: f32,
+        camera_distance: f32,
+        lighting: &LightingSettings,
+        fit_mode: FitMode,
+        mesh: Option<&MeshData>,
+        mesh_version: u64,
+        group_specs: &[DrawGroupSpec],
+        frame_updates: &[FrameUpdate],
+        active_video_ids: &[u64],
+    ) {
+        self.ensure_depth(device, viewport_px[0], viewport_px[1]);
+        self.retain_videos(active_video_ids);
+
+        if self.mesh_version != mesh_version {
+            if let Some(mesh) = mesh {
+                self.vertex_buffer = Some(device.create_buffer_init(
+                    &wgpu::util::BufferInitDescriptor {
+                        label: Some("mesh_vb"),
+                        contents: bytemuck::cast_slice(&mesh.vertices),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    },
+                ));
+                self.index_buffer = Some(device.create_buffer_init(
+                    &wgpu::util::BufferInitDescriptor {
+                        label: Some("mesh_ib"),
+                        contents: bytemuck::cast_slice(&mesh.indices),
+                        usage: wgpu::BufferUsages::INDEX,
+                    },
+                ));
+                self.mesh_version = mesh_version;
+            }
+        }
+
+        for upd in frame_updates {
+            self.upload_video_frame(device, queue, upd);
+        }
+
+        let aspect = if viewport_px[1] == 0 {
+            1.0
+        } else {
+            viewport_px[0] as f32 / viewport_px[1] as f32
+        };
+        let scene_uniform = build_scene_uniform(yaw, pitch, camera_distance, aspect, lighting);
+        queue.write_buffer(&self.scene_buffer, 0, bytemuck::bytes_of(&scene_uniform));
+
+        while self.groups.len() < group_specs.len() {
+            let init = GroupUniform {
+                video_aspect: 1.0,
+                surface_aspect: 1.0,
+                fit_mode: fit_mode.as_u32(),
+                _pad: 0,
+            };
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("group_uniform"),
+                contents: bytemuck::bytes_of(&init),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("group_bg"),
+                layout: &self.group_bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            });
+            self.groups.push(GroupDrawGpu {
+                index_start: 0,
+                index_count: 0,
+                video_id: None,
+                uniform_buffer: buffer,
+                bind_group: bg,
+            });
+        }
+        self.groups.truncate(group_specs.len());
+
+        for (gpu, spec) in self.groups.iter_mut().zip(group_specs.iter()) {
+            gpu.index_start = spec.index_start;
+            gpu.index_count = spec.index_count;
+            gpu.video_id = spec.video_id;
+            let u = GroupUniform {
+                video_aspect: spec.video_aspect,
+                surface_aspect: spec.surface_aspect,
+                fit_mode: fit_mode.as_u32(),
+                _pad: 0,
+            };
+            queue.write_buffer(&gpu.uniform_buffer, 0, bytemuck::bytes_of(&u));
+        }
+    }
+
+    pub fn draw<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>) {
+        let (Some(vb), Some(ib)) = (&self.vertex_buffer, &self.index_buffer) else {
+            return;
+        };
+
+        render_pass.set_pipeline(&self.pipeline);
+        render_pass.set_bind_group(0, &self.scene_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, vb.slice(..));
+        render_pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+
+        for grp in &self.groups {
+            let tex_bg = grp
+                .video_id
+                .and_then(|id| self.textures.get(&id))
+                .map(|t| &t.bind_group)
+                .unwrap_or(&self.fallback_bind_group);
+            render_pass.set_bind_group(1, &grp.bind_group, &[]);
+            render_pass.set_bind_group(2, tex_bg, &[]);
+            render_pass.draw_indexed(grp.index_start..(grp.index_start + grp.index_count), 0, 0..1);
+        }
+    }
+
+    pub fn depth_view(&self) -> Option<&wgpu::TextureView> {
+        self.depth_view.as_ref()
+    }
 }
 
 fn create_checker_texture(
@@ -525,6 +691,8 @@ fn create_checker_texture(
 pub struct SceneCallback {
     pub yaw: f32,
     pub pitch: f32,
+    pub camera_distance: f32,
+    pub lighting: LightingSettings,
     pub fit_mode: FitMode,
     pub mesh: Option<Arc<MeshData>>,
     pub mesh_version: u64,
@@ -547,91 +715,21 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
             return Vec::new();
         };
 
-        renderer.ensure_depth(device, self.viewport_px[0], self.viewport_px[1]);
-        renderer.retain_videos(&self.active_video_ids);
-
-        if renderer.mesh_version != self.mesh_version {
-            if let Some(mesh) = &self.mesh {
-                renderer.vertex_buffer = Some(device.create_buffer_init(
-                    &wgpu::util::BufferInitDescriptor {
-                        label: Some("mesh_vb"),
-                        contents: bytemuck::cast_slice(&mesh.vertices),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    },
-                ));
-                renderer.index_buffer = Some(device.create_buffer_init(
-                    &wgpu::util::BufferInitDescriptor {
-                        label: Some("mesh_ib"),
-                        contents: bytemuck::cast_slice(&mesh.indices),
-                        usage: wgpu::BufferUsages::INDEX,
-                    },
-                ));
-                renderer.mesh_version = self.mesh_version;
-            }
-        }
-
-        for upd in &self.frame_updates {
-            renderer.upload_video_frame(device, queue, upd);
-        }
-
-        let aspect = if self.viewport_px[1] == 0 {
-            1.0
-        } else {
-            self.viewport_px[0] as f32 / self.viewport_px[1] as f32
-        };
-        let model = Mat4::from_rotation_x(self.pitch) * Mat4::from_rotation_y(self.yaw);
-        let view = Mat4::look_at_rh(Vec3::new(0.0, 0.0, 4.2), Vec3::ZERO, Vec3::Y);
-        let proj = Mat4::perspective_rh(45.0_f32.to_radians(), aspect, 0.1, 100.0);
-        let mvp = proj * view * model;
-        let scene_uniform = SceneUniform {
-            mvp: mvp.to_cols_array_2d(),
-            model: model.to_cols_array_2d(),
-        };
-        queue.write_buffer(&renderer.scene_buffer, 0, bytemuck::bytes_of(&scene_uniform));
-
-        // Ensure group uniform buffers match spec count.
-        while renderer.groups.len() < self.group_specs.len() {
-            let init = GroupUniform {
-                video_aspect: 1.0,
-                surface_aspect: 1.0,
-                fit_mode: self.fit_mode.as_u32(),
-                _pad: 0,
-            };
-            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("group_uniform"),
-                contents: bytemuck::bytes_of(&init),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            });
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("group_bg"),
-                layout: &renderer.group_bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                }],
-            });
-            renderer.groups.push(GroupDrawGpu {
-                index_start: 0,
-                index_count: 0,
-                video_id: None,
-                uniform_buffer: buffer,
-                bind_group: bg,
-            });
-        }
-        renderer.groups.truncate(self.group_specs.len());
-
-        for (gpu, spec) in renderer.groups.iter_mut().zip(self.group_specs.iter()) {
-            gpu.index_start = spec.index_start;
-            gpu.index_count = spec.index_count;
-            gpu.video_id = spec.video_id;
-            let u = GroupUniform {
-                video_aspect: spec.video_aspect,
-                surface_aspect: spec.surface_aspect,
-                fit_mode: self.fit_mode.as_u32(),
-                _pad: 0,
-            };
-            queue.write_buffer(&gpu.uniform_buffer, 0, bytemuck::bytes_of(&u));
-        }
+        renderer.prepare_frame(
+            device,
+            queue,
+            self.viewport_px,
+            self.yaw,
+            self.pitch,
+            self.camera_distance,
+            &self.lighting,
+            self.fit_mode,
+            self.mesh.as_deref(),
+            self.mesh_version,
+            &self.group_specs,
+            &self.frame_updates,
+            &self.active_video_ids,
+        );
 
         Vec::new()
     }

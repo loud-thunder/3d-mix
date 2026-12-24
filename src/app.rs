@@ -1,6 +1,8 @@
+use crate::export::{start_export, ExportConfig, ExportHandle, ExportQuality, ExportVideoInput};
 use crate::geometry::{build_mesh, MeshData};
 use crate::project::{
-    auto_assign_faces, load_project, save_project, CurvedWrapMode, FitMode, ProjectFile, ShapeKind,
+    auto_assign_faces, load_project, save_project, CurvedWrapMode, FitMode, LightingSettings,
+    ProjectFile, ShapeKind, DEFAULT_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE, MIN_CAMERA_DISTANCE,
 };
 use crate::renderer::{DrawGroupSpec, FrameUpdate, SceneCallback, SceneRenderer};
 use crate::video::{check_ffmpeg_available, VideoStream};
@@ -8,6 +10,26 @@ use eframe::egui;
 use eframe::egui_wgpu;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+struct ExportUiState {
+    width: u32,
+    height: u32,
+    fps: u32,
+    duration_secs: f32,
+    quality: ExportQuality,
+}
+
+impl Default for ExportUiState {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 720,
+            fps: 30,
+            duration_secs: 5.0,
+            quality: ExportQuality::Balanced,
+        }
+    }
+}
 
 pub struct MixApp {
     shape: ShapeKind,
@@ -17,12 +39,17 @@ pub struct MixApp {
     playing: bool,
     yaw: f32,
     pitch: f32,
+    camera_distance: f32,
+    lighting: LightingSettings,
     next_video_id: u64,
     videos: Vec<VideoStream>,
     face_assignments: Vec<Option<usize>>,
     mesh: Arc<MeshData>,
     mesh_version: u64,
     ffmpeg_available: bool,
+    show_export_dialog: bool,
+    export_settings: ExportUiState,
+    export_job: Option<ExportHandle>,
     status_message: Option<String>,
     initial_path: Option<PathBuf>,
 }
@@ -56,12 +83,17 @@ impl MixApp {
             playing: true,
             yaw: 0.65,
             pitch: 0.35,
+            camera_distance: DEFAULT_CAMERA_DISTANCE,
+            lighting: LightingSettings::default(),
             next_video_id: 1,
             videos: Vec::new(),
             face_assignments,
             mesh,
             mesh_version: 1,
             ffmpeg_available,
+            show_export_dialog: false,
+            export_settings: ExportUiState::default(),
+            export_job: None,
             status_message: if ffmpeg_available {
                 None
             } else {
@@ -166,6 +198,8 @@ impl MixApp {
             fit_mode: self.fit_mode,
             wrap_mode: self.wrap_mode,
             auto_rotate: self.auto_rotate,
+            camera_distance: self.camera_distance,
+            lighting: self.lighting,
             videos: self.videos.iter().map(|v| v.path.clone()).collect(),
             face_assignments: self.face_assignments.clone(),
         }
@@ -178,6 +212,10 @@ impl MixApp {
                 self.fit_mode = project.fit_mode;
                 self.wrap_mode = project.wrap_mode;
                 self.auto_rotate = project.auto_rotate;
+                self.camera_distance = project
+                    .camera_distance
+                    .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
+                self.lighting = project.lighting;
                 self.videos.clear();
                 let mut missing = 0usize;
                 for vpath in &project.videos {
@@ -312,6 +350,17 @@ impl MixApp {
                 if ui.button("Reset View").clicked() {
                     self.yaw = 0.65;
                     self.pitch = 0.35;
+                    self.camera_distance = DEFAULT_CAMERA_DISTANCE;
+                }
+
+                ui.separator();
+
+                let export_enabled = self.ffmpeg_available && self.export_job.is_none();
+                if ui
+                    .add_enabled(export_enabled, egui::Button::new("Export Video..."))
+                    .clicked()
+                {
+                    self.show_export_dialog = true;
                 }
             });
         });
@@ -413,6 +462,51 @@ impl MixApp {
                         }
                     }
 
+                    ui.separator();
+                    ui.heading("Camera");
+                    ui.horizontal(|ui| {
+                        ui.label("Distance:");
+                        ui.add(
+                            egui::Slider::new(
+                                &mut self.camera_distance,
+                                MIN_CAMERA_DISTANCE..=MAX_CAMERA_DISTANCE,
+                            )
+                            .step_by(0.1),
+                        );
+                    });
+
+                    ui.separator();
+                    ui.heading("Lighting");
+                    ui.add(egui::Slider::new(&mut self.lighting.ambient, 0.0..=1.5).text("Ambient"));
+                    ui.add(
+                        egui::Slider::new(&mut self.lighting.diffuse, 0.0..=2.0).text("Diffuse"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.lighting.azimuth_deg, -180.0..=180.0)
+                            .suffix("°")
+                            .text("Azimuth"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.lighting.elevation_deg, -90.0..=90.0)
+                            .suffix("°")
+                            .text("Elevation"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.lighting.specular_strength, 0.0..=1.5)
+                            .text("Specular"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut self.lighting.shininess, 4.0..=128.0)
+                            .text("Shininess"),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("Light Color:");
+                        ui.color_edit_button_rgb(&mut self.lighting.light_color);
+                    });
+                    if ui.button("Reset Lighting").clicked() {
+                        self.lighting = LightingSettings::default();
+                    }
+
                     if let Some(msg) = &self.status_message {
                         ui.separator();
                         ui.small(msg);
@@ -426,6 +520,19 @@ impl MixApp {
         egui::CentralPanel::default().show(ui, |ui| {
             let (rect, response) =
                 ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+
+            if response.hovered() {
+                let scroll_y = ctx.input(|i| i.smooth_scroll_delta.y);
+                if scroll_y.abs() > 0.01 {
+                    self.camera_distance = (self.camera_distance - scroll_y * 0.008)
+                        .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
+                }
+                let zoom_delta = ctx.input(|i| i.zoom_delta());
+                if (zoom_delta - 1.0).abs() > 0.001 {
+                    self.camera_distance = (self.camera_distance / zoom_delta)
+                        .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
+                }
+            }
 
             if response.dragged() {
                 let delta = response.drag_delta();
@@ -497,6 +604,8 @@ impl MixApp {
             let callback = SceneCallback {
                 yaw: self.yaw,
                 pitch: self.pitch,
+                camera_distance: self.camera_distance,
+                lighting: self.lighting,
                 fit_mode: self.fit_mode,
                 mesh: Some(Arc::clone(&self.mesh)),
                 mesh_version: self.mesh_version,
@@ -519,6 +628,156 @@ impl MixApp {
             }
         });
     }
+    fn render_export_dialog(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Some(job) = &self.export_job {
+            let p = job.progress();
+            let mut close = false;
+            egui::Window::new("Exporting Video")
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    let frac = if p.total_frames > 0 {
+                        p.current_frame as f32 / p.total_frames as f32
+                    } else {
+                        0.0
+                    };
+                    ui.add(
+                        egui::ProgressBar::new(frac)
+                            .text(format!("Frame {} / {}", p.current_frame, p.total_frames)),
+                    );
+                    if !p.done && ui.button("Cancel").clicked() {
+                        job.cancel();
+                    }
+                    if p.done {
+                        close = true;
+                    }
+                });
+            if close {
+                let p = job.progress();
+                self.status_message = if p.cancelled {
+                    Some("Export cancelled.".into())
+                } else if let Some(err) = p.error {
+                    Some(format!("Export failed: {err}"))
+                } else {
+                    Some(format!("Exported video to {}.", p.output_path.display()))
+                };
+                self.export_job = None;
+            }
+            return;
+        }
+
+        if !self.show_export_dialog {
+            return;
+        }
+
+        let mut open = self.show_export_dialog;
+        let mut start_clicked = false;
+        egui::Window::new("Export Video")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Resolution:");
+                    for (label, w, h) in [
+                        ("720p", 1280, 720),
+                        ("1080p", 1920, 1080),
+                        ("Square", 1080, 1080),
+                    ] {
+                        let selected =
+                            self.export_settings.width == w && self.export_settings.height == h;
+                        if ui.selectable_label(selected, label).clicked() {
+                            self.export_settings.width = w;
+                            self.export_settings.height = h;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Size:");
+                    ui.add(egui::DragValue::new(&mut self.export_settings.width).range(128..=3840));
+                    ui.label("x");
+                    ui.add(egui::DragValue::new(&mut self.export_settings.height).range(128..=2160));
+                });
+                ui.horizontal(|ui| {
+                    ui.label("FPS:");
+                    for fps in [24u32, 30, 60] {
+                        ui.selectable_value(&mut self.export_settings.fps, fps, format!("{fps}"));
+                    }
+                });
+                ui.add(
+                    egui::Slider::new(&mut self.export_settings.duration_secs, 1.0..=120.0)
+                        .suffix(" s")
+                        .text("Duration"),
+                );
+                ui.horizontal(|ui| {
+                    ui.label("Quality:");
+                    egui::ComboBox::from_id_salt("export_quality")
+                        .selected_text(self.export_settings.quality.display_name())
+                        .show_ui(ui, |ui| {
+                            for q in ExportQuality::ALL {
+                                ui.selectable_value(
+                                    &mut self.export_settings.quality,
+                                    q,
+                                    q.display_name(),
+                                );
+                            }
+                        });
+                });
+                ui.add_space(8.0);
+                if ui.button("Choose File & Export").clicked() {
+                    start_clicked = true;
+                }
+            });
+        self.show_export_dialog = open;
+
+        if start_clicked {
+            if let Some(output_path) = rfd::FileDialog::new()
+                .add_filter("MP4 Video", &["mp4"])
+                .set_file_name("3d-mix-export.mp4")
+                .save_file()
+            {
+                if let Some(wgpu_state) = frame.wgpu_render_state() {
+                    let config = ExportConfig {
+                        output_path,
+                        width: self.export_settings.width,
+                        height: self.export_settings.height,
+                        fps: self.export_settings.fps,
+                        duration_secs: self.export_settings.duration_secs,
+                        quality: self.export_settings.quality,
+                        shape: self.shape,
+                        fit_mode: self.fit_mode,
+                        wrap_mode: self.wrap_mode,
+                        auto_rotate: self.auto_rotate,
+                        initial_yaw: self.yaw,
+                        pitch: self.pitch,
+                        camera_distance: self.camera_distance,
+                        lighting: self.lighting,
+                        videos: self
+                            .videos
+                            .iter()
+                            .map(|v| ExportVideoInput {
+                                id: v.id,
+                                path: v.path.clone(),
+                                width: v.decode_width,
+                                height: v.decode_height,
+                                aspect: v.metadata.aspect(),
+                            })
+                            .collect(),
+                        face_assignments: self.face_assignments.clone(),
+                    };
+                    self.export_job = Some(start_export(
+                        wgpu_state.device.clone(),
+                        wgpu_state.queue.clone(),
+                        config,
+                        ctx.clone(),
+                    ));
+                    self.show_export_dialog = false;
+                } else {
+                    self.status_message = Some("Export unavailable: wgpu state missing.".into());
+                }
+            }
+        }
+    }
 }
 
 impl eframe::App for MixApp {
@@ -528,6 +787,7 @@ impl eframe::App for MixApp {
         self.render_top_bar(ui);
         self.render_sidebar(ui);
         self.render_viewport(ui, frame);
+        self.render_export_dialog(&ctx, frame);
     }
 }
 
