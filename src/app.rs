@@ -5,8 +5,8 @@ use crate::export::{
 use crate::geometry::{build_mesh, MeshData};
 use crate::project::{
     auto_assign_faces, load_project, save_project, BackgroundKind, CurvedWrapMode, FitMode,
-    LightingSettings, ProjectFile, ShapeKind, DEFAULT_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE,
-    MIN_CAMERA_DISTANCE,
+    LightingSettings, ProjectFile, ShapeKind, SpinDirection, DEFAULT_CAMERA_DISTANCE,
+    DEFAULT_SPIN_SPEED, MAX_CAMERA_DISTANCE, MIN_CAMERA_DISTANCE,
 };
 use crate::renderer::{DrawGroupSpec, FrameUpdate, SceneCallback, SceneRenderer};
 use crate::video::{check_ffmpeg_available, load_image_frame, DecodedFrame, VideoStream};
@@ -40,6 +40,8 @@ pub struct MixApp {
     fit_mode: FitMode,
     wrap_mode: CurvedWrapMode,
     auto_rotate: bool,
+    auto_rotate_speed: f32,
+    auto_rotate_direction: SpinDirection,
     inside_view: bool,
     playing: bool,
     yaw: f32,
@@ -48,6 +50,11 @@ pub struct MixApp {
     lighting: LightingSettings,
     bg_kind: BackgroundKind,
     bg_path: Option<PathBuf>,
+    bg_brightness: f32,
+    spin_hdr: bool,
+    hdr_spin_speed: f32,
+    hdr_spin_direction: SpinDirection,
+    hdr_yaw: f32,
     bg_video: Option<VideoStream>,
     bg_image: Option<(DecodedFrame, f32)>,
     bg_image_pending_upload: bool,
@@ -91,6 +98,8 @@ impl MixApp {
             fit_mode: FitMode::Cover,
             wrap_mode,
             auto_rotate: true,
+            auto_rotate_speed: DEFAULT_SPIN_SPEED,
+            auto_rotate_direction: SpinDirection::Right,
             inside_view: false,
             playing: true,
             yaw: 0.65,
@@ -99,6 +108,11 @@ impl MixApp {
             lighting: LightingSettings::default(),
             bg_kind: BackgroundKind::None,
             bg_path: None,
+            bg_brightness: 1.0,
+            spin_hdr: false,
+            hdr_spin_speed: DEFAULT_SPIN_SPEED,
+            hdr_spin_direction: SpinDirection::Right,
+            hdr_yaw: 0.0,
             bg_video: None,
             bg_image: None,
             bg_image_pending_upload: false,
@@ -269,11 +283,17 @@ impl MixApp {
             fit_mode: self.fit_mode,
             wrap_mode: self.wrap_mode,
             auto_rotate: self.auto_rotate,
+            auto_rotate_speed: self.auto_rotate_speed,
+            auto_rotate_direction: self.auto_rotate_direction,
             inside_view: self.inside_view,
             camera_distance: self.camera_distance,
             lighting: self.lighting,
             background_kind: self.bg_kind,
             background_path: self.bg_path.clone(),
+            background_brightness: self.bg_brightness,
+            spin_hdr: self.spin_hdr,
+            hdr_spin_speed: self.hdr_spin_speed,
+            hdr_spin_direction: self.hdr_spin_direction,
             videos: self.videos.iter().map(|v| v.path.clone()).collect(),
             face_assignments: self.face_assignments.clone(),
         }
@@ -286,11 +306,17 @@ impl MixApp {
                 self.fit_mode = project.fit_mode;
                 self.wrap_mode = project.wrap_mode;
                 self.auto_rotate = project.auto_rotate;
+                self.auto_rotate_speed = project.auto_rotate_speed;
+                self.auto_rotate_direction = project.auto_rotate_direction;
                 self.inside_view = project.inside_view;
                 self.camera_distance = project
                     .camera_distance
                     .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
                 self.lighting = project.lighting;
+                self.bg_brightness = project.background_brightness;
+                self.spin_hdr = project.spin_hdr;
+                self.hdr_spin_speed = project.hdr_spin_speed;
+                self.hdr_spin_direction = project.hdr_spin_direction;
                 self.clear_background();
                 if let Some(bg_path) = &project.background_path {
                     if bg_path.exists() {
@@ -431,11 +457,13 @@ impl MixApp {
                 }
 
                 ui.checkbox(&mut self.auto_rotate, "Auto-Rotate");
+                ui.checkbox(&mut self.spin_hdr, "Spin HDR");
                 ui.checkbox(&mut self.inside_view, "Inside View");
 
                 if ui.button("Reset View").clicked() {
                     self.yaw = 0.65;
                     self.pitch = 0.35;
+                    self.hdr_yaw = 0.0;
                     self.camera_distance = DEFAULT_CAMERA_DISTANCE;
                 }
 
@@ -562,6 +590,42 @@ impl MixApp {
                     });
 
                     ui.separator();
+                    ui.heading("Motion");
+                    ui.checkbox(&mut self.auto_rotate, "Auto-Rotate Object");
+                    ui.add(
+                        egui::Slider::new(&mut self.auto_rotate_speed, 0.0..=3.0)
+                            .suffix(" rad/s")
+                            .text("Object Speed"),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("Object Dir:");
+                        for dir in [SpinDirection::Left, SpinDirection::Right] {
+                            ui.selectable_value(
+                                &mut self.auto_rotate_direction,
+                                dir,
+                                dir.display_name(),
+                            );
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.checkbox(&mut self.spin_hdr, "Spin HDR");
+                    ui.add(
+                        egui::Slider::new(&mut self.hdr_spin_speed, 0.0..=3.0)
+                            .suffix(" rad/s")
+                            .text("HDR Speed"),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("HDR Dir:");
+                        for dir in [SpinDirection::Left, SpinDirection::Right] {
+                            ui.selectable_value(
+                                &mut self.hdr_spin_direction,
+                                dir,
+                                dir.display_name(),
+                            );
+                        }
+                    });
+
+                    ui.separator();
                     ui.heading("Lighting");
                     ui.add(egui::Slider::new(&mut self.lighting.ambient, 0.0..=1.5).text("Ambient"));
                     ui.add(
@@ -639,6 +703,9 @@ impl MixApp {
                     if self.bg_kind != BackgroundKind::None && ui.button("Clear Background").clicked() {
                         self.clear_background();
                     }
+                    ui.add(
+                        egui::Slider::new(&mut self.bg_brightness, 0.0..=3.0).text("Brightness"),
+                    );
 
                     if let Some(msg) = &self.status_message {
                         ui.separator();
@@ -667,13 +734,27 @@ impl MixApp {
                 }
             }
 
+            let shift_down = ctx.input(|i| i.modifiers.shift);
             if response.dragged() {
                 let delta = response.drag_delta();
-                self.yaw += delta.x * 0.01;
-                self.pitch = (self.pitch + delta.y * 0.01).clamp(-1.48, 1.48);
-            } else if self.auto_rotate {
-                let dt = ctx.input(|i| i.stable_dt).min(0.1);
-                self.yaw += dt * 0.45;
+                if shift_down {
+                    self.hdr_yaw += delta.x * 0.01;
+                } else {
+                    self.yaw += delta.x * 0.01;
+                    self.pitch = (self.pitch + delta.y * 0.01).clamp(-1.48, 1.48);
+                }
+            }
+            let dt = ctx.input(|i| i.stable_dt).min(0.1);
+            let mut animating = false;
+            if self.auto_rotate && !(response.dragged() && !shift_down) {
+                self.yaw += dt * self.auto_rotate_speed * self.auto_rotate_direction.sign();
+                animating = true;
+            }
+            if self.spin_hdr && !(response.dragged() && shift_down) {
+                self.hdr_yaw += dt * self.hdr_spin_speed * self.hdr_spin_direction.sign();
+                animating = true;
+            }
+            if animating {
                 ctx.request_repaint();
             }
 
@@ -784,6 +865,8 @@ impl MixApp {
                 viewport_px,
                 bg_enabled,
                 bg_tex_aspect,
+                bg_brightness: self.bg_brightness,
+                bg_offset_u: self.hdr_yaw / std::f32::consts::TAU,
                 bg_frame_update,
             };
 
@@ -924,6 +1007,8 @@ impl MixApp {
                         fit_mode: self.fit_mode,
                         wrap_mode: self.wrap_mode,
                         auto_rotate: self.auto_rotate,
+                        auto_rotate_speed: self.auto_rotate_speed,
+                        auto_rotate_direction: self.auto_rotate_direction,
                         inside_view: self.inside_view,
                         initial_yaw: self.yaw,
                         pitch: self.pitch,
@@ -931,6 +1016,11 @@ impl MixApp {
                         lighting: self.lighting,
                         bg_kind: self.bg_kind,
                         bg_path: self.bg_path.clone(),
+                        bg_brightness: self.bg_brightness,
+                        spin_hdr: self.spin_hdr,
+                        hdr_spin_speed: self.hdr_spin_speed,
+                        hdr_spin_direction: self.hdr_spin_direction,
+                        initial_hdr_yaw: self.hdr_yaw,
                         bg_video_width: self.bg_video.as_ref().map(|v| v.decode_width).unwrap_or(1280),
                         bg_video_height: self.bg_video.as_ref().map(|v| v.decode_height).unwrap_or(720),
                         bg_video_aspect: self.bg_video.as_ref().map(|v| v.metadata.aspect()).unwrap_or(16.0 / 9.0),

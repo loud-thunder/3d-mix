@@ -1,5 +1,7 @@
 use crate::geometry::build_mesh;
-use crate::project::{BackgroundKind, CurvedWrapMode, FitMode, LightingSettings, ShapeKind};
+use crate::project::{
+    BackgroundKind, CurvedWrapMode, FitMode, LightingSettings, ShapeKind, SpinDirection,
+};
 use crate::renderer::{DrawGroupSpec, FrameUpdate, SceneRenderer};
 use crate::video::{load_image_frame, DecodedFrame};
 use eframe::egui;
@@ -79,6 +81,8 @@ pub struct ExportConfig {
     pub fit_mode: FitMode,
     pub wrap_mode: CurvedWrapMode,
     pub auto_rotate: bool,
+    pub auto_rotate_speed: f32,
+    pub auto_rotate_direction: SpinDirection,
     pub inside_view: bool,
     pub initial_yaw: f32,
     pub pitch: f32,
@@ -86,6 +90,11 @@ pub struct ExportConfig {
     pub lighting: LightingSettings,
     pub bg_kind: BackgroundKind,
     pub bg_path: Option<PathBuf>,
+    pub bg_brightness: f32,
+    pub spin_hdr: bool,
+    pub hdr_spin_speed: f32,
+    pub hdr_spin_direction: SpinDirection,
+    pub initial_hdr_yaw: f32,
     pub bg_video_width: u32,
     pub bg_video_height: u32,
     pub bg_video_aspect: f32,
@@ -358,7 +367,13 @@ fn run_export(
             BackgroundKind::Image => {
                 let (bg_frame, bg_meta) = load_image_frame(bg_path)?;
                 renderer.upload_bg_frame(device, queue, &bg_frame);
-                renderer.set_bg_uniform(queue, bg_meta.aspect(), viewport_aspect);
+                renderer.set_bg_uniform(
+                    queue,
+                    bg_meta.aspect(),
+                    viewport_aspect,
+                    config.bg_brightness,
+                    config.initial_hdr_yaw / std::f32::consts::TAU,
+                );
             }
             BackgroundKind::Video => {
                 let bg_input = ExportVideoInput {
@@ -369,7 +384,13 @@ fn run_export(
                     aspect: config.bg_video_aspect.max(0.01),
                 };
                 bg_decoder = Some(ExportDecoder::spawn(&bg_input, fps)?);
-                renderer.set_bg_uniform(queue, config.bg_video_aspect, viewport_aspect);
+                renderer.set_bg_uniform(
+                    queue,
+                    config.bg_video_aspect,
+                    viewport_aspect,
+                    config.bg_brightness,
+                    config.initial_hdr_yaw / std::f32::consts::TAU,
+                );
             }
             BackgroundKind::None => {}
         }
@@ -410,10 +431,24 @@ fn run_export(
 
         let t = (frame_idx as f32) / (fps as f32);
         let yaw = if config.auto_rotate {
-            config.initial_yaw + t * 0.45
+            config.initial_yaw + t * config.auto_rotate_speed * config.auto_rotate_direction.sign()
         } else {
             config.initial_yaw
         };
+        let hdr_yaw = if config.spin_hdr {
+            config.initial_hdr_yaw + t * config.hdr_spin_speed * config.hdr_spin_direction.sign()
+        } else {
+            config.initial_hdr_yaw
+        };
+        if config.bg_kind != BackgroundKind::None && config.spin_hdr {
+            renderer.set_bg_uniform(
+                queue,
+                config.bg_video_aspect,
+                viewport_aspect,
+                config.bg_brightness,
+                hdr_yaw / std::f32::consts::TAU,
+            );
+        }
 
         renderer.prepare_frame(
             device,
@@ -575,6 +610,8 @@ mod tests {
             fit_mode: FitMode::Cover,
             wrap_mode: CurvedWrapMode::Tiles,
             auto_rotate: true,
+            auto_rotate_speed: 0.45,
+            auto_rotate_direction: SpinDirection::Right,
             inside_view: false,
             initial_yaw: 0.0,
             pitch: 0.0,
@@ -582,6 +619,11 @@ mod tests {
             lighting: LightingSettings::default(),
             bg_kind: BackgroundKind::None,
             bg_path: None,
+            bg_brightness: 1.0,
+            spin_hdr: false,
+            hdr_spin_speed: 0.45,
+            hdr_spin_direction: SpinDirection::Right,
+            initial_hdr_yaw: 0.0,
             bg_video_width: 1280,
             bg_video_height: 720,
             bg_video_aspect: 16.0 / 9.0,
