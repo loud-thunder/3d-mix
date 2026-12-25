@@ -7,6 +7,7 @@
 [![Version](https://img.shields.io/badge/version-1.0.0-emerald.svg?style=flat-square)](https://github.com/loud-thunder/3d-mix/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange.svg?style=flat-square)](https://www.rust-lang.org/)
 [![egui](https://img.shields.io/badge/eframe%2Fegui-0.38-blue.svg?style=flat-square)](https://github.com/emilk/egui)
+[![wgpu](https://img.shields.io/badge/wgpu-30-purple.svg?style=flat-square)](https://wgpu.rs/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](#license)
 
 ![3D Mix](docs/screenshot.png)
