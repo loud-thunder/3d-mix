@@ -89,6 +89,7 @@ fn push_quad(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_tri(
     mesh: &mut MeshData,
     label: impl Into<String>,

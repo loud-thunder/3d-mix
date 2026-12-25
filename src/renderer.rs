@@ -254,7 +254,9 @@ pub struct FrameUpdate {
 struct GpuVideoTexture {
     _texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
+    #[allow(dead_code)]
     width: u32,
+    #[allow(dead_code)]
     height: u32,
     last_generation: u64,
 }
@@ -514,7 +516,9 @@ struct BloomMip {
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
+    #[allow(dead_code)]
     width: u32,
+    #[allow(dead_code)]
     height: u32,
 }
 
@@ -1489,6 +1493,7 @@ impl SceneRenderer {
         self.bg_texture = None;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn set_bg_uniform(
         &self,
         queue: &wgpu::Queue,

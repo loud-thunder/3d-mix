@@ -4,7 +4,7 @@
 
 **A native Rust desktop app for mapping videos and images onto 3D shapes with HDR backgrounds, real-time post-processing, and MP4 export.**
 
-[![Version](https://img.shields.io/badge/version-0.1.0-emerald.svg?style=flat-square)](https://github.com/loud-thunder/3d-mix/releases)
+[![Version](https://img.shields.io/badge/version-1.0.0-emerald.svg?style=flat-square)](https://github.com/loud-thunder/3d-mix/releases)
 [![Rust](https://img.shields.io/badge/Rust-1.85%2B-orange.svg?style=flat-square)](https://www.rust-lang.org/)
 [![egui](https://img.shields.io/badge/eframe%2Fegui-0.38-blue.svg?style=flat-square)](https://github.com/emilk/egui)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](#license)
@@ -48,12 +48,9 @@ Compositing videos onto rotating 3D geometry usually means firing up a heavy NLE
 
 ### macOS (Pre-built Binary)
 
-> [!NOTE]
-> No GitHub release has been published yet. Once `v0.1.0` is tagged and released, replace the URL below with the published asset URL:
-
 ```bash
 mkdir -p ~/.local/bin && \
-curl -fsSL https://github.com/loud-thunder/3d-mix/releases/download/v0.1.0/three-d-mix -o ~/.local/bin/three-d-mix && \
+curl -fsSL https://github.com/loud-thunder/3d-mix/releases/download/v1.0.0/three-d-mix -o ~/.local/bin/three-d-mix && \
 chmod +x ~/.local/bin/three-d-mix
 ```
 

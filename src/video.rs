@@ -19,6 +19,7 @@ pub struct VideoMetadata {
     pub width: u32,
     pub height: u32,
     pub fps: f64,
+    #[allow(dead_code)]
     pub duration_secs: Option<f64>,
 }
 
@@ -230,7 +231,7 @@ fn hdr_cache_dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     {
         let home = std::env::var_os("HOME")?;
-        return Some(PathBuf::from(home).join("Library/Caches/three-d-mix/hdr-cache"));
+        Some(PathBuf::from(home).join("Library/Caches/three-d-mix/hdr-cache"))
     }
     #[cfg(target_os = "windows")]
     {

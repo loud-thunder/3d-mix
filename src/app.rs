@@ -113,6 +113,7 @@ pub struct MixApp {
     export_settings: ExportUiState,
     export_job: Option<ExportHandle>,
     status_message: Option<String>,
+    #[allow(dead_code)]
     initial_path: Option<PathBuf>,
 }
 
@@ -226,6 +227,7 @@ impl MixApp {
         app
     }
 
+    #[allow(dead_code)]
     pub fn is_ready(&self) -> bool {
         true
     }
