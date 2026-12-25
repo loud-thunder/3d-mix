@@ -247,6 +247,28 @@ pub struct ProjectFile {
     #[serde(default)]
     pub auto_rotate_direction: SpinDirection,
     #[serde(default)]
+    pub auto_rotate_y: bool,
+    #[serde(default = "default_spin_speed")]
+    pub auto_rotate_y_speed: f32,
+    #[serde(default)]
+    pub auto_rotate_y_direction: SpinDirection,
+    #[serde(default)]
+    pub obj_oscillate_x: bool,
+    #[serde(default = "default_osc_x_min")]
+    pub obj_oscillate_x_min_deg: f32,
+    #[serde(default = "default_osc_x_max")]
+    pub obj_oscillate_x_max_deg: f32,
+    #[serde(default)]
+    pub obj_oscillate_x_curve: OscillationCurve,
+    #[serde(default)]
+    pub obj_oscillate_y: bool,
+    #[serde(default = "default_osc_y_min")]
+    pub obj_oscillate_y_min_deg: f32,
+    #[serde(default = "default_osc_y_max")]
+    pub obj_oscillate_y_max_deg: f32,
+    #[serde(default)]
+    pub obj_oscillate_y_curve: OscillationCurve,
+    #[serde(default)]
     pub inside_view: bool,
     #[serde(default = "default_camera_distance")]
     pub camera_distance: f32,
@@ -302,6 +324,17 @@ impl Default for ProjectFile {
             auto_rotate: true,
             auto_rotate_speed: DEFAULT_SPIN_SPEED,
             auto_rotate_direction: SpinDirection::Right,
+            auto_rotate_y: false,
+            auto_rotate_y_speed: DEFAULT_SPIN_SPEED,
+            auto_rotate_y_direction: SpinDirection::Right,
+            obj_oscillate_x: false,
+            obj_oscillate_x_min_deg: default_osc_x_min(),
+            obj_oscillate_x_max_deg: default_osc_x_max(),
+            obj_oscillate_x_curve: OscillationCurve::Sine,
+            obj_oscillate_y: false,
+            obj_oscillate_y_min_deg: default_osc_y_min(),
+            obj_oscillate_y_max_deg: default_osc_y_max(),
+            obj_oscillate_y_curve: OscillationCurve::Sine,
             inside_view: false,
             camera_distance: DEFAULT_CAMERA_DISTANCE,
             lighting: LightingSettings::default(),
@@ -391,6 +424,17 @@ mod tests {
             auto_rotate: false,
             auto_rotate_speed: 1.2,
             auto_rotate_direction: SpinDirection::Left,
+            auto_rotate_y: true,
+            auto_rotate_y_speed: 0.9,
+            auto_rotate_y_direction: SpinDirection::Left,
+            obj_oscillate_x: true,
+            obj_oscillate_x_min_deg: -75.0,
+            obj_oscillate_x_max_deg: 75.0,
+            obj_oscillate_x_curve: OscillationCurve::Linear,
+            obj_oscillate_y: true,
+            obj_oscillate_y_min_deg: -35.0,
+            obj_oscillate_y_max_deg: 35.0,
+            obj_oscillate_y_curve: OscillationCurve::Sine,
             inside_view: true,
             camera_distance: 6.5,
             lighting,
@@ -423,6 +467,17 @@ mod tests {
         assert!(!decoded.auto_rotate);
         assert!((decoded.auto_rotate_speed - 1.2).abs() < 1e-5);
         assert_eq!(decoded.auto_rotate_direction, SpinDirection::Left);
+        assert!(decoded.auto_rotate_y);
+        assert!((decoded.auto_rotate_y_speed - 0.9).abs() < 1e-5);
+        assert_eq!(decoded.auto_rotate_y_direction, SpinDirection::Left);
+        assert!(decoded.obj_oscillate_x);
+        assert!((decoded.obj_oscillate_x_min_deg - (-75.0)).abs() < 1e-5);
+        assert!((decoded.obj_oscillate_x_max_deg - 75.0).abs() < 1e-5);
+        assert_eq!(decoded.obj_oscillate_x_curve, OscillationCurve::Linear);
+        assert!(decoded.obj_oscillate_y);
+        assert!((decoded.obj_oscillate_y_min_deg - (-35.0)).abs() < 1e-5);
+        assert!((decoded.obj_oscillate_y_max_deg - 35.0).abs() < 1e-5);
+        assert_eq!(decoded.obj_oscillate_y_curve, OscillationCurve::Sine);
         assert!(decoded.spin_hdr);
         assert!((decoded.background_zoom - 1.5).abs() < 1e-5);
         assert!((decoded.hdr_spin_speed - 0.8).abs() < 1e-5);
@@ -461,6 +516,17 @@ mod tests {
         assert_eq!(decoded.lighting, LightingSettings::default());
         assert!((decoded.auto_rotate_speed - DEFAULT_SPIN_SPEED).abs() < 1e-5);
         assert_eq!(decoded.auto_rotate_direction, SpinDirection::Right);
+        assert!(!decoded.auto_rotate_y);
+        assert!((decoded.auto_rotate_y_speed - DEFAULT_SPIN_SPEED).abs() < 1e-5);
+        assert_eq!(decoded.auto_rotate_y_direction, SpinDirection::Right);
+        assert!(!decoded.obj_oscillate_x);
+        assert!((decoded.obj_oscillate_x_min_deg - (-90.0)).abs() < 1e-5);
+        assert!((decoded.obj_oscillate_x_max_deg - 90.0).abs() < 1e-5);
+        assert_eq!(decoded.obj_oscillate_x_curve, OscillationCurve::Sine);
+        assert!(!decoded.obj_oscillate_y);
+        assert!((decoded.obj_oscillate_y_min_deg - (-45.0)).abs() < 1e-5);
+        assert!((decoded.obj_oscillate_y_max_deg - 45.0).abs() < 1e-5);
+        assert_eq!(decoded.obj_oscillate_y_curve, OscillationCurve::Sine);
         assert!((decoded.hdr_spin_speed - DEFAULT_SPIN_SPEED).abs() < 1e-5);
         assert_eq!(decoded.hdr_spin_direction, SpinDirection::Right);
         assert!(!decoded.spin_hdr_y);

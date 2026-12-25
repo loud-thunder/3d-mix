@@ -84,6 +84,17 @@ pub struct ExportConfig {
     pub auto_rotate: bool,
     pub auto_rotate_speed: f32,
     pub auto_rotate_direction: SpinDirection,
+    pub auto_rotate_y: bool,
+    pub auto_rotate_y_speed: f32,
+    pub auto_rotate_y_direction: SpinDirection,
+    pub obj_oscillate_x: bool,
+    pub obj_oscillate_x_min_deg: f32,
+    pub obj_oscillate_x_max_deg: f32,
+    pub obj_oscillate_x_curve: OscillationCurve,
+    pub obj_oscillate_y: bool,
+    pub obj_oscillate_y_min_deg: f32,
+    pub obj_oscillate_y_max_deg: f32,
+    pub obj_oscillate_y_curve: OscillationCurve,
     pub inside_view: bool,
     pub initial_yaw: f32,
     pub pitch: f32,
@@ -433,9 +444,34 @@ fn run_export(
 
         let t = (frame_idx as f32) / (fps as f32);
         let yaw = if config.auto_rotate {
-            config.initial_yaw + t * config.auto_rotate_speed * config.auto_rotate_direction.sign()
+            let phase = t * config.auto_rotate_speed * config.auto_rotate_direction.sign();
+            if config.obj_oscillate_x {
+                oscillate_angle(
+                    phase,
+                    config.obj_oscillate_x_min_deg,
+                    config.obj_oscillate_x_max_deg,
+                    config.obj_oscillate_x_curve,
+                )
+            } else {
+                config.initial_yaw + phase
+            }
         } else {
             config.initial_yaw
+        };
+        let pitch = if config.auto_rotate_y {
+            let phase = t * config.auto_rotate_y_speed * config.auto_rotate_y_direction.sign();
+            if config.obj_oscillate_y {
+                oscillate_angle(
+                    phase,
+                    config.obj_oscillate_y_min_deg,
+                    config.obj_oscillate_y_max_deg,
+                    config.obj_oscillate_y_curve,
+                )
+            } else {
+                config.pitch + phase
+            }
+        } else {
+            config.pitch
         };
         let hdr_yaw = if config.spin_hdr {
             let phase = t * config.hdr_spin_speed * config.hdr_spin_direction.sign();
@@ -484,7 +520,7 @@ fn run_export(
             queue,
             [width, height],
             yaw,
-            config.pitch,
+            pitch,
             config.camera_distance,
             &config.lighting,
             config.inside_view,
@@ -641,6 +677,17 @@ mod tests {
             auto_rotate: true,
             auto_rotate_speed: 0.45,
             auto_rotate_direction: SpinDirection::Right,
+            auto_rotate_y: false,
+            auto_rotate_y_speed: 0.45,
+            auto_rotate_y_direction: SpinDirection::Right,
+            obj_oscillate_x: false,
+            obj_oscillate_x_min_deg: -90.0,
+            obj_oscillate_x_max_deg: 90.0,
+            obj_oscillate_x_curve: OscillationCurve::Sine,
+            obj_oscillate_y: false,
+            obj_oscillate_y_min_deg: -45.0,
+            obj_oscillate_y_max_deg: 45.0,
+            obj_oscillate_y_curve: OscillationCurve::Sine,
             inside_view: false,
             initial_yaw: 0.0,
             pitch: 0.0,
