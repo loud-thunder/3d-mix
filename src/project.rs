@@ -135,6 +135,70 @@ impl LightingSettings {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ToneMappingMode {
+    #[default]
+    None,
+    AcesFilmic,
+    Reinhard,
+    Agx,
+}
+
+impl ToneMappingMode {
+    pub const ALL: [ToneMappingMode; 4] = [
+        ToneMappingMode::None,
+        ToneMappingMode::AcesFilmic,
+        ToneMappingMode::Reinhard,
+        ToneMappingMode::Agx,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            ToneMappingMode::None => "None",
+            ToneMappingMode::AcesFilmic => "ACES Filmic",
+            ToneMappingMode::Reinhard => "Reinhard",
+            ToneMappingMode::Agx => "AgX",
+        }
+    }
+
+    pub fn as_u32(self) -> u32 {
+        match self {
+            ToneMappingMode::None => 0,
+            ToneMappingMode::AcesFilmic => 1,
+            ToneMappingMode::Reinhard => 2,
+            ToneMappingMode::Agx => 3,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EffectsSettings {
+    pub bloom_enabled: bool,
+    pub bloom_threshold: f32,
+    pub bloom_intensity: f32,
+    pub bloom_radius: f32,
+    pub blur_enabled: bool,
+    pub blur_strength: f32,
+    pub tone_mapping: ToneMappingMode,
+    pub exposure: f32,
+}
+
+impl Default for EffectsSettings {
+    fn default() -> Self {
+        Self {
+            bloom_enabled: false,
+            bloom_threshold: 1.0,
+            bloom_intensity: 0.6,
+            bloom_radius: 0.7,
+            blur_enabled: false,
+            blur_strength: 0.0,
+            tone_mapping: ToneMappingMode::None,
+            exposure: 0.0,
+        }
+    }
+}
+
 fn default_camera_distance() -> f32 {
     DEFAULT_CAMERA_DISTANCE
 }
@@ -275,6 +339,8 @@ pub struct ProjectFile {
     #[serde(default)]
     pub lighting: LightingSettings,
     #[serde(default)]
+    pub effects: EffectsSettings,
+    #[serde(default)]
     pub background_kind: BackgroundKind,
     #[serde(default)]
     pub background_path: Option<PathBuf>,
@@ -338,6 +404,7 @@ impl Default for ProjectFile {
             inside_view: false,
             camera_distance: DEFAULT_CAMERA_DISTANCE,
             lighting: LightingSettings::default(),
+            effects: EffectsSettings::default(),
             background_kind: BackgroundKind::None,
             background_path: None,
             background_brightness: 1.0,
@@ -438,6 +505,16 @@ mod tests {
             inside_view: true,
             camera_distance: 6.5,
             lighting,
+            effects: EffectsSettings {
+                bloom_enabled: true,
+                bloom_threshold: 0.85,
+                bloom_intensity: 1.25,
+                bloom_radius: 0.6,
+                blur_enabled: true,
+                blur_strength: 0.35,
+                tone_mapping: ToneMappingMode::AcesFilmic,
+                exposure: 0.5,
+            },
             background_kind: BackgroundKind::Image,
             background_path: Some(PathBuf::from("sky.hdr")),
             background_brightness: 1.0,
@@ -496,6 +573,14 @@ mod tests {
         assert!(decoded.inside_view);
         assert!((decoded.camera_distance - 6.5).abs() < 1e-5);
         assert_eq!(decoded.lighting, lighting);
+        assert!(decoded.effects.bloom_enabled);
+        assert!((decoded.effects.bloom_threshold - 0.85).abs() < 1e-5);
+        assert!((decoded.effects.bloom_intensity - 1.25).abs() < 1e-5);
+        assert!((decoded.effects.bloom_radius - 0.6).abs() < 1e-5);
+        assert!(decoded.effects.blur_enabled);
+        assert!((decoded.effects.blur_strength - 0.35).abs() < 1e-5);
+        assert_eq!(decoded.effects.tone_mapping, ToneMappingMode::AcesFilmic);
+        assert!((decoded.effects.exposure - 0.5).abs() < 1e-5);
         assert_eq!(decoded.videos.len(), 2);
         assert_eq!(decoded.face_assignments, vec![Some(0), Some(1), Some(0), None]);
     }
@@ -514,6 +599,7 @@ mod tests {
         let decoded: ProjectFile = serde_json::from_str(legacy_json).expect("deserialize legacy");
         assert!((decoded.camera_distance - DEFAULT_CAMERA_DISTANCE).abs() < 1e-5);
         assert_eq!(decoded.lighting, LightingSettings::default());
+        assert_eq!(decoded.effects, EffectsSettings::default());
         assert!((decoded.auto_rotate_speed - DEFAULT_SPIN_SPEED).abs() < 1e-5);
         assert_eq!(decoded.auto_rotate_direction, SpinDirection::Right);
         assert!(!decoded.auto_rotate_y);

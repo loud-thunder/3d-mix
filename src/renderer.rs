@@ -1,5 +1,5 @@
 use crate::geometry::{MeshData, Vertex};
-use crate::project::{FitMode, LightingSettings};
+use crate::project::{EffectsSettings, FitMode, LightingSettings};
 use crate::video::DecodedFrame;
 use bytemuck::{Pod, Zeroable};
 use eframe::egui_wgpu::{self, wgpu};
@@ -267,6 +267,257 @@ struct GroupDrawGpu {
     bind_group: wgpu::BindGroup,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct EffectsUniform {
+    bloom_threshold: f32,
+    bloom_intensity: f32,
+    bloom_radius: f32,
+    blur_strength: f32,
+    exposure: f32,
+    tone_mapping_mode: u32,
+    bloom_enabled: u32,
+    blur_enabled: u32,
+    texel_size: [f32; 2],
+    _pad: [f32; 2],
+}
+
+const BLOOM_MIP_COUNT: usize = 5;
+const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+const POST_SHADER_WGSL: &str = r#"
+struct EffectsUniform {
+    bloom_threshold: f32,
+    bloom_intensity: f32,
+    bloom_radius: f32,
+    blur_strength: f32,
+    exposure: f32,
+    tone_mapping_mode: u32,
+    bloom_enabled: u32,
+    blur_enabled: u32,
+    texel_size: vec2<f32>,
+    _pad: vec2<f32>,
+};
+
+@group(0) @binding(0) var<uniform> fx: EffectsUniform;
+@group(1) @binding(0) var src_tex: texture_2d<f32>;
+@group(1) @binding(1) var src_samp: sampler;
+
+struct PostOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_fullscreen(@builtin(vertex_index) vid: u32) -> PostOut {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    var out: PostOut;
+    let p = pos[vid];
+    out.clip_pos = vec4<f32>(p.x, p.y, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+fn luminance(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+fn soft_threshold(color: vec3<f32>, threshold: f32) -> vec3<f32> {
+    let br = max(color.r, max(color.g, color.b));
+    let knee = threshold * 0.5;
+    var soft = br - threshold + knee;
+    soft = clamp(soft, 0.0, 2.0 * knee);
+    soft = (soft * soft) / max(4.0 * knee + 0.00001, 0.00001);
+    let contrib = max(soft, br - threshold) / max(br, 0.00001);
+    return color * max(contrib, 0.0);
+}
+
+fn sample_box13(uv: vec2<f32>, t: vec2<f32>) -> vec3<f32> {
+    let a = textureSample(src_tex, src_samp, uv + t * vec2<f32>(-2.0, -2.0)).rgb;
+    let b = textureSample(src_tex, src_samp, uv + t * vec2<f32>( 0.0, -2.0)).rgb;
+    let c = textureSample(src_tex, src_samp, uv + t * vec2<f32>( 2.0, -2.0)).rgb;
+    let d = textureSample(src_tex, src_samp, uv + t * vec2<f32>(-2.0,  0.0)).rgb;
+    let e = textureSample(src_tex, src_samp, uv).rgb;
+    let f = textureSample(src_tex, src_samp, uv + t * vec2<f32>( 2.0,  0.0)).rgb;
+    let g = textureSample(src_tex, src_samp, uv + t * vec2<f32>(-2.0,  2.0)).rgb;
+    let h = textureSample(src_tex, src_samp, uv + t * vec2<f32>( 0.0,  2.0)).rgb;
+    let i = textureSample(src_tex, src_samp, uv + t * vec2<f32>( 2.0,  2.0)).rgb;
+
+    let j = textureSample(src_tex, src_samp, uv + t * vec2<f32>(-1.0, -1.0)).rgb;
+    let k = textureSample(src_tex, src_samp, uv + t * vec2<f32>( 1.0, -1.0)).rgb;
+    let l = textureSample(src_tex, src_samp, uv + t * vec2<f32>(-1.0,  1.0)).rgb;
+    let m = textureSample(src_tex, src_samp, uv + t * vec2<f32>( 1.0,  1.0)).rgb;
+
+    var res = e * 0.125;
+    res += (a + c + g + i) * 0.03125;
+    res += (b + d + f + h) * 0.0625;
+    res += (j + k + l + m) * 0.125;
+    return res;
+}
+
+@fragment
+fn fs_bright_downsample(in: PostOut) -> @location(0) vec4<f32> {
+    let t = fx.texel_size * 0.5;
+    let c = sample_box13(in.uv, t);
+    return vec4<f32>(soft_threshold(c, fx.bloom_threshold), 1.0);
+}
+
+@fragment
+fn fs_downsample(in: PostOut) -> @location(0) vec4<f32> {
+    let t = fx.texel_size * 0.5;
+    return vec4<f32>(sample_box13(in.uv, t), 1.0);
+}
+
+@fragment
+fn fs_upsample(in: PostOut) -> @location(0) vec4<f32> {
+    let t = fx.texel_size * max(fx.bloom_radius, 0.05) * 1.5;
+    var sum = vec3<f32>(0.0);
+    sum += textureSample(src_tex, src_samp, in.uv + t * vec2<f32>(-1.0, -1.0)).rgb * 1.0;
+    sum += textureSample(src_tex, src_samp, in.uv + t * vec2<f32>( 0.0, -1.0)).rgb * 2.0;
+    sum += textureSample(src_tex, src_samp, in.uv + t * vec2<f32>( 1.0, -1.0)).rgb * 1.0;
+    sum += textureSample(src_tex, src_samp, in.uv + t * vec2<f32>(-1.0,  0.0)).rgb * 2.0;
+    sum += textureSample(src_tex, src_samp, in.uv).rgb * 4.0;
+    sum += textureSample(src_tex, src_samp, in.uv + t * vec2<f32>( 1.0,  0.0)).rgb * 2.0;
+    sum += textureSample(src_tex, src_samp, in.uv + t * vec2<f32>(-1.0,  1.0)).rgb * 1.0;
+    sum += textureSample(src_tex, src_samp, in.uv + t * vec2<f32>( 0.0,  1.0)).rgb * 2.0;
+    sum += textureSample(src_tex, src_samp, in.uv + t * vec2<f32>( 1.0,  1.0)).rgb * 1.0;
+    return vec4<f32>(sum * (1.0 / 16.0), 1.0);
+}
+"#;
+
+const COMPOSITE_SHADER_WGSL: &str = r#"
+struct EffectsUniform {
+    bloom_threshold: f32,
+    bloom_intensity: f32,
+    bloom_radius: f32,
+    blur_strength: f32,
+    exposure: f32,
+    tone_mapping_mode: u32,
+    bloom_enabled: u32,
+    blur_enabled: u32,
+    texel_size: vec2<f32>,
+    _pad: vec2<f32>,
+};
+
+@group(0) @binding(0) var<uniform> fx: EffectsUniform;
+@group(1) @binding(0) var hdr_tex: texture_2d<f32>;
+@group(1) @binding(1) var hdr_samp: sampler;
+@group(2) @binding(0) var bloom_tex: texture_2d<f32>;
+@group(2) @binding(1) var bloom_samp: sampler;
+
+struct PostOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_composite(@builtin(vertex_index) vid: u32) -> PostOut {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    var out: PostOut;
+    let p = pos[vid];
+    out.clip_pos = vec4<f32>(p.x, p.y, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+fn tonemap_aces(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn tonemap_reinhard(x: vec3<f32>) -> vec3<f32> {
+    return x / (x + vec3<f32>(1.0));
+}
+
+fn tonemap_agx(x_in: vec3<f32>) -> vec3<f32> {
+    let agx_in = mat3x3<f32>(
+        vec3<f32>(0.842479062253094, 0.0423282422610123, 0.0423756549057051),
+        vec3<f32>(0.0784335999999992, 0.878468636469772, 0.0784336),
+        vec3<f32>(0.0792237451477643, 0.0791661274605434, 0.879142973793104)
+    );
+    let agx_out = mat3x3<f32>(
+        vec3<f32>(1.19687900512017, -0.0528968517574562, -0.0529716355144438),
+        vec3<f32>(-0.0980208811401368, 1.15190312990417, -0.0980434501171241),
+        vec3<f32>(-0.0990297440797205, -0.0989611768448433, 1.15107367264116)
+    );
+    var v = max(agx_in * max(x_in, vec3<f32>(0.0)), vec3<f32>(1e-10));
+    v = clamp((log2(v) + 12.47393) / (4.026069 + 12.47393), vec3<f32>(0.0), vec3<f32>(1.0));
+    // Default AgX sigmoid approximation
+    let x2 = v * v;
+    let x4 = x2 * x2;
+    v = 15.5 * x4 * x2
+      - 40.14 * x4 * v
+      + 31.96 * x4
+      - 6.868 * x2 * v
+      + 0.4298 * x2
+      + 0.1191 * v
+      - 0.00232;
+    v = max(agx_out * v, vec3<f32>(0.0));
+    return clamp(pow(v, vec3<f32>(2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn sample_blur9(uv: vec2<f32>, radius_px: f32) -> vec3<f32> {
+    let t = fx.texel_size * radius_px;
+    var sum = textureSample(hdr_tex, hdr_samp, uv).rgb * 0.25;
+    sum += textureSample(hdr_tex, hdr_samp, uv + t * vec2<f32>(-1.0,  0.0)).rgb * 0.125;
+    sum += textureSample(hdr_tex, hdr_samp, uv + t * vec2<f32>( 1.0,  0.0)).rgb * 0.125;
+    sum += textureSample(hdr_tex, hdr_samp, uv + t * vec2<f32>( 0.0, -1.0)).rgb * 0.125;
+    sum += textureSample(hdr_tex, hdr_samp, uv + t * vec2<f32>( 0.0,  1.0)).rgb * 0.125;
+    sum += textureSample(hdr_tex, hdr_samp, uv + t * vec2<f32>(-1.0, -1.0)).rgb * 0.0625;
+    sum += textureSample(hdr_tex, hdr_samp, uv + t * vec2<f32>( 1.0, -1.0)).rgb * 0.0625;
+    sum += textureSample(hdr_tex, hdr_samp, uv + t * vec2<f32>(-1.0,  1.0)).rgb * 0.0625;
+    sum += textureSample(hdr_tex, hdr_samp, uv + t * vec2<f32>( 1.0,  1.0)).rgb * 0.0625;
+    return sum;
+}
+
+@fragment
+fn fs_composite(in: PostOut) -> @location(0) vec4<f32> {
+    var color = textureSample(hdr_tex, hdr_samp, in.uv).rgb;
+
+    if (fx.blur_enabled != 0u && fx.blur_strength > 0.001) {
+        let blurred = sample_blur9(in.uv, fx.blur_strength * 14.0);
+        color = mix(color, blurred, clamp(fx.blur_strength, 0.0, 1.0));
+    }
+
+    if (fx.bloom_enabled != 0u && fx.bloom_intensity > 0.001) {
+        let bloom = textureSample(bloom_tex, bloom_samp, in.uv).rgb;
+        color += bloom * fx.bloom_intensity;
+    }
+
+    color *= exp2(fx.exposure);
+
+    if (fx.tone_mapping_mode == 1u) {
+        color = tonemap_aces(color);
+    } else if (fx.tone_mapping_mode == 2u) {
+        color = tonemap_reinhard(color);
+    } else if (fx.tone_mapping_mode == 3u) {
+        color = tonemap_agx(color);
+    }
+
+    return vec4<f32>(color, 1.0);
+}
+"#;
+
+struct BloomMip {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    width: u32,
+    height: u32,
+}
+
 pub struct SceneRenderer {
     pipeline: wgpu::RenderPipeline,
     pipeline_inside: wgpu::RenderPipeline,
@@ -288,6 +539,18 @@ pub struct SceneRenderer {
     groups: Vec<GroupDrawGpu>,
     depth_view: Option<wgpu::TextureView>,
     depth_size: [u32; 2],
+    // HDR offscreen target + post-processing resources
+    hdr_view: Option<wgpu::TextureView>,
+    hdr_bind_group: Option<wgpu::BindGroup>,
+    bloom_mips: Vec<BloomMip>,
+    post_size: [u32; 2],
+    effects_buffer: wgpu::Buffer,
+    effects_bind_group: wgpu::BindGroup,
+    effects_settings: EffectsSettings,
+    bright_downsample_pipeline: wgpu::RenderPipeline,
+    downsample_pipeline: wgpu::RenderPipeline,
+    upsample_pipeline: wgpu::RenderPipeline,
+    composite_pipeline: wgpu::RenderPipeline,
 }
 
 impl SceneRenderer {
@@ -386,7 +649,7 @@ impl SceneRenderer {
                 module: &shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
+                    format: HDR_FORMAT,
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -443,7 +706,7 @@ impl SceneRenderer {
                 module: &shader,
                 entry_point: Some("fs_main"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
+                    format: HDR_FORMAT,
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -530,7 +793,7 @@ impl SceneRenderer {
                 module: &bg_shader,
                 entry_point: Some("fs_bg"),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
+                    format: HDR_FORMAT,
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -575,6 +838,154 @@ impl SceneRenderer {
             }],
         });
 
+        let effects_init = EffectsUniform {
+            bloom_threshold: 1.0,
+            bloom_intensity: 0.6,
+            bloom_radius: 0.7,
+            blur_strength: 0.0,
+            exposure: 0.0,
+            tone_mapping_mode: 0,
+            bloom_enabled: 0,
+            blur_enabled: 0,
+            texel_size: [1.0 / 1280.0, 1.0 / 720.0],
+            _pad: [0.0; 2],
+        };
+        let effects_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("effects_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let effects_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("effects_uniform"),
+            contents: bytemuck::bytes_of(&effects_init),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let effects_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("effects_bg"),
+            layout: &effects_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: effects_buffer.as_entire_binding(),
+            }],
+        });
+
+        let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("3d_mix_post_shader"),
+            source: wgpu::ShaderSource::Wgsl(POST_SHADER_WGSL.into()),
+        });
+        let post_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("3d_mix_post_pipeline_layout"),
+            bind_group_layouts: &[Some(&effects_bgl), Some(&tex_bgl)],
+            immediate_size: 0,
+        });
+        let make_post_pipeline = |label: &str, entry: &str, blend: wgpu::BlendState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&post_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &post_shader,
+                    entry_point: Some("vs_fullscreen"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &post_shader,
+                    entry_point: Some(entry),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let bright_downsample_pipeline = make_post_pipeline(
+            "3d_mix_bright_downsample",
+            "fs_bright_downsample",
+            wgpu::BlendState::REPLACE,
+        );
+        let downsample_pipeline = make_post_pipeline(
+            "3d_mix_downsample",
+            "fs_downsample",
+            wgpu::BlendState::REPLACE,
+        );
+        let additive_blend = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent::REPLACE,
+        };
+        let upsample_pipeline = make_post_pipeline(
+            "3d_mix_upsample",
+            "fs_upsample",
+            additive_blend,
+        );
+
+        let composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("3d_mix_composite_shader"),
+            source: wgpu::ShaderSource::Wgsl(COMPOSITE_SHADER_WGSL.into()),
+        });
+        let composite_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("3d_mix_composite_layout"),
+            bind_group_layouts: &[Some(&effects_bgl), Some(&tex_bgl), Some(&tex_bgl)],
+            immediate_size: 0,
+        });
+        let composite_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("3d_mix_composite_pipeline"),
+            layout: Some(&composite_layout),
+            vertex: wgpu::VertexState {
+                module: &composite_shader,
+                entry_point: Some("vs_composite"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &composite_shader,
+                entry_point: Some("fs_composite"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         Self {
             pipeline,
             pipeline_inside,
@@ -596,6 +1007,256 @@ impl SceneRenderer {
             groups: Vec::new(),
             depth_view: None,
             depth_size: [0, 0],
+            hdr_view: None,
+            hdr_bind_group: None,
+            bloom_mips: Vec::new(),
+            post_size: [0, 0],
+            effects_buffer,
+            effects_bind_group,
+            effects_settings: EffectsSettings::default(),
+            bright_downsample_pipeline,
+            downsample_pipeline,
+            upsample_pipeline,
+            composite_pipeline,
+        }
+    }
+
+    pub fn ensure_post_targets(&mut self, device: &wgpu::Device, width: u32, height: u32) {
+        let w = width.max(1);
+        let h = height.max(1);
+        if self.post_size == [w, h] && self.hdr_view.is_some() && !self.bloom_mips.is_empty() {
+            return;
+        }
+        let hdr_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("3d_mix_hdr"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let hdr_view = hdr_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let hdr_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("hdr_bg"),
+            layout: &self.tex_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&hdr_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        self.hdr_view = Some(hdr_view);
+        self.hdr_bind_group = Some(hdr_bind_group);
+
+        self.bloom_mips.clear();
+        let mut mw = (w / 2).max(1);
+        let mut mh = (h / 2).max(1);
+        for i in 0..BLOOM_MIP_COUNT {
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("3d_mix_bloom_mip"),
+                size: wgpu::Extent3d {
+                    width: mw,
+                    height: mh,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HDR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bloom_mip_bg"),
+                layout: &self.tex_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+            self.bloom_mips.push(BloomMip {
+                _texture: tex,
+                view,
+                bind_group: bg,
+                width: mw,
+                height: mh,
+            });
+            if i + 1 < BLOOM_MIP_COUNT {
+                mw = (mw / 2).max(1);
+                mh = (mh / 2).max(1);
+            }
+        }
+        self.post_size = [w, h];
+    }
+
+    pub fn set_effects(&mut self, queue: &wgpu::Queue, effects: EffectsSettings) {
+        self.effects_settings = effects;
+        let w = self.post_size[0].max(1) as f32;
+        let h = self.post_size[1].max(1) as f32;
+        let u = EffectsUniform {
+            bloom_threshold: effects.bloom_threshold,
+            bloom_intensity: effects.bloom_intensity,
+            bloom_radius: effects.bloom_radius,
+            blur_strength: effects.blur_strength,
+            exposure: effects.exposure,
+            tone_mapping_mode: effects.tone_mapping.as_u32(),
+            bloom_enabled: u32::from(effects.bloom_enabled),
+            blur_enabled: u32::from(effects.blur_enabled),
+            texel_size: [1.0 / w, 1.0 / h],
+            _pad: [0.0; 2],
+        };
+        queue.write_buffer(&self.effects_buffer, 0, bytemuck::bytes_of(&u));
+    }
+
+    pub fn render_offscreen_passes(&self, encoder: &mut wgpu::CommandEncoder) {
+        let (Some(hdr_view), Some(depth_view)) = (&self.hdr_view, &self.depth_view) else {
+            return;
+        };
+
+        // 1. Render background + 3D mesh into offscreen HDR texture
+        {
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("3d_mix_hdr_scene_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: hdr_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.04,
+                            g: 0.05,
+                            b: 0.07,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if let Some(bg_tex) = &self.bg_texture {
+                rpass.set_pipeline(&self.bg_pipeline);
+                rpass.set_bind_group(0, &self.bg_uniform_bind_group, &[]);
+                rpass.set_bind_group(1, &bg_tex.bind_group, &[]);
+                rpass.draw(0..3, 0..1);
+            }
+            if let (Some(vb), Some(ib)) = (&self.vertex_buffer, &self.index_buffer) {
+                let pipeline = if self.inside_view {
+                    &self.pipeline_inside
+                } else {
+                    &self.pipeline
+                };
+                rpass.set_pipeline(pipeline);
+                rpass.set_bind_group(0, &self.scene_bind_group, &[]);
+                rpass.set_vertex_buffer(0, vb.slice(..));
+                rpass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                for grp in &self.groups {
+                    let tex_bg = grp
+                        .video_id
+                        .and_then(|id| self.textures.get(&id))
+                        .map(|t| &t.bind_group)
+                        .unwrap_or(&self.fallback_bind_group);
+                    rpass.set_bind_group(1, &grp.bind_group, &[]);
+                    rpass.set_bind_group(2, tex_bg, &[]);
+                    rpass.draw_indexed(
+                        grp.index_start..(grp.index_start + grp.index_count),
+                        0,
+                        0..1,
+                    );
+                }
+            }
+        }
+
+        // 2. Bloom downsample & upsample pyramid
+        if self.effects_settings.bloom_enabled && self.effects_settings.bloom_intensity > 0.001 {
+            if let Some(hdr_bg) = &self.hdr_bind_group {
+                for i in 0..self.bloom_mips.len() {
+                    let src_bg = if i == 0 {
+                        hdr_bg
+                    } else {
+                        &self.bloom_mips[i - 1].bind_group
+                    };
+                    let pipeline = if i == 0 {
+                        &self.bright_downsample_pipeline
+                    } else {
+                        &self.downsample_pipeline
+                    };
+                    let dst_view = &self.bloom_mips[i].view;
+                    let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("3d_mix_bloom_down"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: dst_view,
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    rpass.set_pipeline(pipeline);
+                    rpass.set_bind_group(0, &self.effects_bind_group, &[]);
+                    rpass.set_bind_group(1, src_bg, &[]);
+                    rpass.draw(0..3, 0..1);
+                }
+
+                for i in (0..self.bloom_mips.len().saturating_sub(1)).rev() {
+                    let src_bg = &self.bloom_mips[i + 1].bind_group;
+                    let dst_view = &self.bloom_mips[i].view;
+                    let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("3d_mix_bloom_up"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: dst_view,
+                            resolve_target: None,
+                            depth_slice: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Load,
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                    rpass.set_pipeline(&self.upsample_pipeline);
+                    rpass.set_bind_group(0, &self.effects_bind_group, &[]);
+                    rpass.set_bind_group(1, src_bg, &[]);
+                    rpass.draw(0..3, 0..1);
+                }
+            }
         }
     }
 
@@ -873,6 +1534,7 @@ impl SceneRenderer {
         active_video_ids: &[u64],
     ) {
         self.ensure_depth(device, viewport_px[0], viewport_px[1]);
+        self.ensure_post_targets(device, viewport_px[0], viewport_px[1]);
         self.retain_videos(active_video_ids);
         self.inside_view = inside_view;
 
@@ -954,37 +1616,19 @@ impl SceneRenderer {
     }
 
     pub fn draw<'a>(&'a self, render_pass: &mut wgpu::RenderPass<'a>) {
-        if let Some(bg_tex) = &self.bg_texture {
-            render_pass.set_pipeline(&self.bg_pipeline);
-            render_pass.set_bind_group(0, &self.bg_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &bg_tex.bind_group, &[]);
-            render_pass.draw(0..3, 0..1);
-        }
-
-        let (Some(vb), Some(ib)) = (&self.vertex_buffer, &self.index_buffer) else {
+        let Some(hdr_bg) = &self.hdr_bind_group else {
             return;
         };
-
-        let pipeline = if self.inside_view {
-            &self.pipeline_inside
-        } else {
-            &self.pipeline
-        };
-        render_pass.set_pipeline(pipeline);
-        render_pass.set_bind_group(0, &self.scene_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, vb.slice(..));
-        render_pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-
-        for grp in &self.groups {
-            let tex_bg = grp
-                .video_id
-                .and_then(|id| self.textures.get(&id))
-                .map(|t| &t.bind_group)
-                .unwrap_or(&self.fallback_bind_group);
-            render_pass.set_bind_group(1, &grp.bind_group, &[]);
-            render_pass.set_bind_group(2, tex_bg, &[]);
-            render_pass.draw_indexed(grp.index_start..(grp.index_start + grp.index_count), 0, 0..1);
-        }
+        let bloom_bg = self
+            .bloom_mips
+            .first()
+            .map(|m| &m.bind_group)
+            .unwrap_or(&self.fallback_bind_group);
+        render_pass.set_pipeline(&self.composite_pipeline);
+        render_pass.set_bind_group(0, &self.effects_bind_group, &[]);
+        render_pass.set_bind_group(1, hdr_bg, &[]);
+        render_pass.set_bind_group(2, bloom_bg, &[]);
+        render_pass.draw(0..3, 0..1);
     }
 
     pub fn depth_view(&self) -> Option<&wgpu::TextureView> {
@@ -1070,6 +1714,7 @@ pub struct SceneCallback {
     pub pitch: f32,
     pub camera_distance: f32,
     pub lighting: LightingSettings,
+    pub effects: EffectsSettings,
     pub inside_view: bool,
     pub fit_mode: FitMode,
     pub mesh: Option<Arc<MeshData>>,
@@ -1143,8 +1788,14 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
             &self.frame_updates,
             &self.active_video_ids,
         );
+        renderer.set_effects(queue, self.effects);
 
-        Vec::new()
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("3d_mix_offscreen_encoder"),
+        });
+        renderer.render_offscreen_passes(&mut encoder);
+
+        vec![encoder.finish()]
     }
 
     fn paint(
@@ -1157,36 +1808,18 @@ impl egui_wgpu::CallbackTrait for SceneCallback {
             return;
         };
 
-        if let Some(bg_tex) = &renderer.bg_texture {
-            render_pass.set_pipeline(&renderer.bg_pipeline);
-            render_pass.set_bind_group(0, &renderer.bg_uniform_bind_group, &[]);
-            render_pass.set_bind_group(1, &bg_tex.bind_group, &[]);
-            render_pass.draw(0..3, 0..1);
-        }
-
-        let (Some(vb), Some(ib)) = (&renderer.vertex_buffer, &renderer.index_buffer) else {
+        let Some(hdr_bg) = &renderer.hdr_bind_group else {
             return;
         };
-
-        let pipeline = if renderer.inside_view {
-            &renderer.pipeline_inside
-        } else {
-            &renderer.pipeline
-        };
-        render_pass.set_pipeline(pipeline);
-        render_pass.set_bind_group(0, &renderer.scene_bind_group, &[]);
-        render_pass.set_vertex_buffer(0, vb.slice(..));
-        render_pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-
-        for grp in &renderer.groups {
-            let tex_bg = grp
-                .video_id
-                .and_then(|id| renderer.textures.get(&id))
-                .map(|t| &t.bind_group)
-                .unwrap_or(&renderer.fallback_bind_group);
-            render_pass.set_bind_group(1, &grp.bind_group, &[]);
-            render_pass.set_bind_group(2, tex_bg, &[]);
-            render_pass.draw_indexed(grp.index_start..(grp.index_start + grp.index_count), 0, 0..1);
-        }
+        let bloom_bg = renderer
+            .bloom_mips
+            .first()
+            .map(|m| &m.bind_group)
+            .unwrap_or(&renderer.fallback_bind_group);
+        render_pass.set_pipeline(&renderer.composite_pipeline);
+        render_pass.set_bind_group(0, &renderer.effects_bind_group, &[]);
+        render_pass.set_bind_group(1, hdr_bg, &[]);
+        render_pass.set_bind_group(2, bloom_bg, &[]);
+        render_pass.draw(0..3, 0..1);
     }
 }

@@ -1,7 +1,7 @@
 use crate::geometry::build_mesh;
 use crate::project::{
-    oscillate_angle, BackgroundKind, CurvedWrapMode, FitMode, LightingSettings, OscillationCurve,
-    ShapeKind, SpinDirection,
+    oscillate_angle, BackgroundKind, CurvedWrapMode, EffectsSettings, FitMode, LightingSettings,
+    OscillationCurve, ShapeKind, SpinDirection,
 };
 use crate::renderer::{DrawGroupSpec, FrameUpdate, SceneRenderer};
 use crate::video::{load_image_frame, DecodedFrame};
@@ -100,6 +100,7 @@ pub struct ExportConfig {
     pub pitch: f32,
     pub camera_distance: f32,
     pub lighting: LightingSettings,
+    pub effects: EffectsSettings,
     pub bg_kind: BackgroundKind,
     pub bg_path: Option<PathBuf>,
     pub bg_brightness: f32,
@@ -531,10 +532,13 @@ fn run_export(
             &frame_updates,
             &active_video_ids,
         );
+        renderer.set_effects(queue, config.effects);
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("export_encoder"),
         });
+
+        renderer.render_offscreen_passes(&mut encoder);
 
         {
             let depth_view = renderer.depth_view().expect("depth view initialized");
@@ -665,6 +669,7 @@ mod tests {
     #[test]
     fn ffmpeg_encoder_args_include_quality_preset_and_faststart() {
         let cfg = ExportConfig {
+            effects: EffectsSettings::default(),
             output_path: PathBuf::from("out.mp4"),
             width: 1281,
             height: 721,
