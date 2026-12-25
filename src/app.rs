@@ -5,8 +5,9 @@ use crate::export::{
 use crate::geometry::{build_mesh, MeshData};
 use crate::project::{
     auto_assign_faces, load_project, oscillate_angle, save_project, BackgroundKind, CurvedWrapMode,
-    FitMode, LightingSettings, OscillationCurve, ProjectFile, ShapeKind, SpinDirection,
-    DEFAULT_CAMERA_DISTANCE, DEFAULT_SPIN_SPEED, MAX_CAMERA_DISTANCE, MIN_CAMERA_DISTANCE,
+    EffectsSettings, FitMode, LightingSettings, OscillationCurve, ProjectFile, ShapeKind,
+    SpinDirection, ToneMappingMode, DEFAULT_CAMERA_DISTANCE, DEFAULT_SPIN_SPEED,
+    MAX_CAMERA_DISTANCE, MIN_CAMERA_DISTANCE,
 };
 use crate::renderer::{DrawGroupSpec, FrameUpdate, SceneCallback, SceneRenderer};
 use crate::video::{
@@ -72,6 +73,7 @@ pub struct MixApp {
     pitch: f32,
     camera_distance: f32,
     lighting: LightingSettings,
+    effects: EffectsSettings,
     bg_kind: BackgroundKind,
     bg_path: Option<PathBuf>,
     bg_brightness: f32,
@@ -161,6 +163,7 @@ impl MixApp {
             pitch: 0.35,
             camera_distance: DEFAULT_CAMERA_DISTANCE,
             lighting: LightingSettings::default(),
+            effects: EffectsSettings::default(),
             bg_kind: BackgroundKind::None,
             bg_path: None,
             bg_brightness: 1.0,
@@ -406,6 +409,7 @@ impl MixApp {
             inside_view: self.inside_view,
             camera_distance: self.camera_distance,
             lighting: self.lighting,
+            effects: self.effects,
             background_kind: self.bg_kind,
             background_path: self.bg_path.clone(),
             background_brightness: self.bg_brightness,
@@ -454,6 +458,7 @@ impl MixApp {
                     .camera_distance
                     .clamp(MIN_CAMERA_DISTANCE, MAX_CAMERA_DISTANCE);
                 self.lighting = project.lighting;
+                self.effects = project.effects;
                 self.bg_brightness = project.background_brightness;
                 self.bg_zoom = project.background_zoom.clamp(MIN_BG_ZOOM, MAX_BG_ZOOM);
                 self.spin_hdr = project.spin_hdr;
@@ -942,6 +947,50 @@ impl MixApp {
                     }
 
                     ui.separator();
+                    ui.heading("Effects");
+                    ui.checkbox(&mut self.effects.bloom_enabled, "Bloom");
+                    if self.effects.bloom_enabled {
+                        ui.add(
+                            egui::Slider::new(&mut self.effects.bloom_threshold, 0.0..=3.0)
+                                .text("Threshold"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.effects.bloom_intensity, 0.0..=3.0)
+                                .text("Intensity"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.effects.bloom_radius, 0.0..=1.0)
+                                .text("Radius"),
+                        );
+                    }
+                    ui.checkbox(&mut self.effects.blur_enabled, "Glow / Blur");
+                    if self.effects.blur_enabled {
+                        ui.add(
+                            egui::Slider::new(&mut self.effects.blur_strength, 0.0..=1.0)
+                                .text("Strength"),
+                        );
+                    }
+                    egui::ComboBox::from_label("Tone Mapping")
+                        .selected_text(self.effects.tone_mapping.display_name())
+                        .show_ui(ui, |ui| {
+                            for mode in ToneMappingMode::ALL {
+                                ui.selectable_value(
+                                    &mut self.effects.tone_mapping,
+                                    mode,
+                                    mode.display_name(),
+                                );
+                            }
+                        });
+                    ui.add(
+                        egui::Slider::new(&mut self.effects.exposure, -3.0..=3.0)
+                            .suffix(" EV")
+                            .text("Exposure"),
+                    );
+                    if ui.button("Reset Effects").clicked() {
+                        self.effects = EffectsSettings::default();
+                    }
+
+                    ui.separator();
                     ui.heading("Background");
                     match &self.bg_path {
                         Some(p) => {
@@ -1236,6 +1285,7 @@ impl MixApp {
                 pitch: self.pitch,
                 camera_distance: self.camera_distance,
                 lighting: self.lighting,
+            effects: self.effects,
                 inside_view: self.inside_view,
                 fit_mode: self.fit_mode,
                 mesh: Some(Arc::clone(&self.mesh)),
@@ -1408,6 +1458,7 @@ impl MixApp {
                         pitch: self.pitch,
                         camera_distance: self.camera_distance,
                         lighting: self.lighting,
+            effects: self.effects,
                         bg_kind: self.bg_kind,
                         bg_path: self.bg_path.clone(),
                         bg_brightness: self.bg_brightness,
