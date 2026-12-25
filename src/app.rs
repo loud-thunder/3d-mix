@@ -4,9 +4,9 @@ use crate::export::{
 };
 use crate::geometry::{build_mesh, MeshData};
 use crate::project::{
-    auto_assign_faces, load_project, save_project, BackgroundKind, CurvedWrapMode, FitMode,
-    LightingSettings, ProjectFile, ShapeKind, SpinDirection, DEFAULT_CAMERA_DISTANCE,
-    DEFAULT_SPIN_SPEED, MAX_CAMERA_DISTANCE, MIN_CAMERA_DISTANCE,
+    auto_assign_faces, load_project, oscillate_angle, save_project, BackgroundKind, CurvedWrapMode,
+    FitMode, LightingSettings, OscillationCurve, ProjectFile, ShapeKind, SpinDirection,
+    DEFAULT_CAMERA_DISTANCE, DEFAULT_SPIN_SPEED, MAX_CAMERA_DISTANCE, MIN_CAMERA_DISTANCE,
 };
 use crate::renderer::{DrawGroupSpec, FrameUpdate, SceneCallback, SceneRenderer};
 use crate::video::{
@@ -71,6 +71,16 @@ pub struct MixApp {
     hdr_spin_y_speed: f32,
     hdr_spin_y_direction: SpinDirection,
     hdr_pitch: f32,
+    hdr_oscillate_x: bool,
+    hdr_oscillate_x_min_deg: f32,
+    hdr_oscillate_x_max_deg: f32,
+    hdr_oscillate_x_curve: OscillationCurve,
+    hdr_oscillate_y: bool,
+    hdr_oscillate_y_min_deg: f32,
+    hdr_oscillate_y_max_deg: f32,
+    hdr_oscillate_y_curve: OscillationCurve,
+    hdr_phase_x: f32,
+    hdr_phase_y: f32,
     bg_video: Option<VideoStream>,
     bg_image: Option<(DecodedFrame, f32)>,
     bg_image_pending_upload: bool,
@@ -137,6 +147,16 @@ impl MixApp {
             hdr_spin_y_speed: DEFAULT_SPIN_SPEED,
             hdr_spin_y_direction: SpinDirection::Right,
             hdr_pitch: 0.0,
+            hdr_oscillate_x: false,
+            hdr_oscillate_x_min_deg: -90.0,
+            hdr_oscillate_x_max_deg: 90.0,
+            hdr_oscillate_x_curve: OscillationCurve::Sine,
+            hdr_oscillate_y: false,
+            hdr_oscillate_y_min_deg: -45.0,
+            hdr_oscillate_y_max_deg: 45.0,
+            hdr_oscillate_y_curve: OscillationCurve::Sine,
+            hdr_phase_x: 0.0,
+            hdr_phase_y: 0.0,
             bg_video: None,
             bg_image: None,
             bg_image_pending_upload: false,
@@ -359,6 +379,14 @@ impl MixApp {
             spin_hdr_y: self.spin_hdr_y,
             hdr_spin_y_speed: self.hdr_spin_y_speed,
             hdr_spin_y_direction: self.hdr_spin_y_direction,
+            hdr_oscillate_x: self.hdr_oscillate_x,
+            hdr_oscillate_x_min_deg: self.hdr_oscillate_x_min_deg,
+            hdr_oscillate_x_max_deg: self.hdr_oscillate_x_max_deg,
+            hdr_oscillate_x_curve: self.hdr_oscillate_x_curve,
+            hdr_oscillate_y: self.hdr_oscillate_y,
+            hdr_oscillate_y_min_deg: self.hdr_oscillate_y_min_deg,
+            hdr_oscillate_y_max_deg: self.hdr_oscillate_y_max_deg,
+            hdr_oscillate_y_curve: self.hdr_oscillate_y_curve,
             videos: self.videos.iter().map(|v| v.path.clone()).collect(),
             face_assignments: self.face_assignments.clone(),
         }
@@ -386,6 +414,14 @@ impl MixApp {
                 self.spin_hdr_y = project.spin_hdr_y;
                 self.hdr_spin_y_speed = project.hdr_spin_y_speed;
                 self.hdr_spin_y_direction = project.hdr_spin_y_direction;
+                self.hdr_oscillate_x = project.hdr_oscillate_x;
+                self.hdr_oscillate_x_min_deg = project.hdr_oscillate_x_min_deg;
+                self.hdr_oscillate_x_max_deg = project.hdr_oscillate_x_max_deg;
+                self.hdr_oscillate_x_curve = project.hdr_oscillate_x_curve;
+                self.hdr_oscillate_y = project.hdr_oscillate_y;
+                self.hdr_oscillate_y_min_deg = project.hdr_oscillate_y_min_deg;
+                self.hdr_oscillate_y_max_deg = project.hdr_oscillate_y_max_deg;
+                self.hdr_oscillate_y_curve = project.hdr_oscillate_y_curve;
                 self.clear_background();
                 if let Some(bg_path) = &project.background_path {
                     if bg_path.exists() {
@@ -652,6 +688,8 @@ impl MixApp {
                         self.pitch = 0.35;
                         self.hdr_yaw = 0.0;
                         self.hdr_pitch = 0.0;
+                        self.hdr_phase_x = 0.0;
+                        self.hdr_phase_y = 0.0;
                         self.bg_zoom = 1.0;
                         self.camera_distance = DEFAULT_CAMERA_DISTANCE;
                     }
@@ -675,7 +713,7 @@ impl MixApp {
                         }
                     });
                     ui.add_space(4.0);
-                    ui.checkbox(&mut self.spin_hdr, "Spin HDR");
+                    ui.checkbox(&mut self.spin_hdr, "Spin HDR X");
                     ui.add(
                         egui::Slider::new(&mut self.hdr_spin_speed, 0.0..=3.0)
                             .suffix(" rad/s")
@@ -691,6 +729,29 @@ impl MixApp {
                             );
                         }
                     });
+                    ui.checkbox(&mut self.hdr_oscillate_x, "Oscillate X");
+                    if self.hdr_oscillate_x {
+                        ui.add(
+                            egui::Slider::new(&mut self.hdr_oscillate_x_min_deg, -360.0..=360.0)
+                                .suffix("°")
+                                .text("Min X"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.hdr_oscillate_x_max_deg, -360.0..=360.0)
+                                .suffix("°")
+                                .text("Max X"),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("Curve X:");
+                            for curve in [OscillationCurve::Sine, OscillationCurve::Linear] {
+                                ui.selectable_value(
+                                    &mut self.hdr_oscillate_x_curve,
+                                    curve,
+                                    curve.display_name(),
+                                );
+                            }
+                        });
+                    }
                     ui.add_space(4.0);
                     ui.checkbox(&mut self.spin_hdr_y, "Spin HDR Y");
                     ui.add(
@@ -707,6 +768,29 @@ impl MixApp {
                             "Down",
                         );
                     });
+                    ui.checkbox(&mut self.hdr_oscillate_y, "Oscillate Y");
+                    if self.hdr_oscillate_y {
+                        ui.add(
+                            egui::Slider::new(&mut self.hdr_oscillate_y_min_deg, -360.0..=360.0)
+                                .suffix("°")
+                                .text("Min Y"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.hdr_oscillate_y_max_deg, -360.0..=360.0)
+                                .suffix("°")
+                                .text("Max Y"),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("Curve Y:");
+                            for curve in [OscillationCurve::Sine, OscillationCurve::Linear] {
+                                ui.selectable_value(
+                                    &mut self.hdr_oscillate_y_curve,
+                                    curve,
+                                    curve.display_name(),
+                                );
+                            }
+                        });
+                    }
 
                     ui.separator();
                     ui.heading("Lighting");
@@ -878,11 +962,33 @@ impl MixApp {
                 animating = true;
             }
             if self.spin_hdr && !(response.dragged() && shift_down) {
-                self.hdr_yaw += dt * self.hdr_spin_speed * self.hdr_spin_direction.sign();
+                let delta_phase = dt * self.hdr_spin_speed * self.hdr_spin_direction.sign();
+                if self.hdr_oscillate_x {
+                    self.hdr_phase_x += delta_phase;
+                    self.hdr_yaw = oscillate_angle(
+                        self.hdr_phase_x,
+                        self.hdr_oscillate_x_min_deg,
+                        self.hdr_oscillate_x_max_deg,
+                        self.hdr_oscillate_x_curve,
+                    );
+                } else {
+                    self.hdr_yaw += delta_phase;
+                }
                 animating = true;
             }
             if self.spin_hdr_y && !(response.dragged() && shift_down) {
-                self.hdr_pitch += dt * self.hdr_spin_y_speed * self.hdr_spin_y_direction.sign();
+                let delta_phase = dt * self.hdr_spin_y_speed * self.hdr_spin_y_direction.sign();
+                if self.hdr_oscillate_y {
+                    self.hdr_phase_y += delta_phase;
+                    self.hdr_pitch = oscillate_angle(
+                        self.hdr_phase_y,
+                        self.hdr_oscillate_y_min_deg,
+                        self.hdr_oscillate_y_max_deg,
+                        self.hdr_oscillate_y_curve,
+                    );
+                } else {
+                    self.hdr_pitch += delta_phase;
+                }
                 animating = true;
             }
             if animating {
@@ -1159,6 +1265,14 @@ impl MixApp {
                         hdr_spin_y_speed: self.hdr_spin_y_speed,
                         hdr_spin_y_direction: self.hdr_spin_y_direction,
                         initial_hdr_pitch: self.hdr_pitch,
+                        hdr_oscillate_x: self.hdr_oscillate_x,
+                        hdr_oscillate_x_min_deg: self.hdr_oscillate_x_min_deg,
+                        hdr_oscillate_x_max_deg: self.hdr_oscillate_x_max_deg,
+                        hdr_oscillate_x_curve: self.hdr_oscillate_x_curve,
+                        hdr_oscillate_y: self.hdr_oscillate_y,
+                        hdr_oscillate_y_min_deg: self.hdr_oscillate_y_min_deg,
+                        hdr_oscillate_y_max_deg: self.hdr_oscillate_y_max_deg,
+                        hdr_oscillate_y_curve: self.hdr_oscillate_y_curve,
                         bg_video_width: self.bg_video.as_ref().map(|v| v.decode_width).unwrap_or(1280),
                         bg_video_height: self.bg_video.as_ref().map(|v| v.decode_height).unwrap_or(720),
                         bg_video_aspect: self.bg_video.as_ref().map(|v| v.metadata.aspect()).unwrap_or(16.0 / 9.0),

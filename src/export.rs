@@ -1,6 +1,7 @@
 use crate::geometry::build_mesh;
 use crate::project::{
-    BackgroundKind, CurvedWrapMode, FitMode, LightingSettings, ShapeKind, SpinDirection,
+    oscillate_angle, BackgroundKind, CurvedWrapMode, FitMode, LightingSettings, OscillationCurve,
+    ShapeKind, SpinDirection,
 };
 use crate::renderer::{DrawGroupSpec, FrameUpdate, SceneRenderer};
 use crate::video::{load_image_frame, DecodedFrame};
@@ -100,6 +101,14 @@ pub struct ExportConfig {
     pub hdr_spin_y_speed: f32,
     pub hdr_spin_y_direction: SpinDirection,
     pub initial_hdr_pitch: f32,
+    pub hdr_oscillate_x: bool,
+    pub hdr_oscillate_x_min_deg: f32,
+    pub hdr_oscillate_x_max_deg: f32,
+    pub hdr_oscillate_x_curve: OscillationCurve,
+    pub hdr_oscillate_y: bool,
+    pub hdr_oscillate_y_min_deg: f32,
+    pub hdr_oscillate_y_max_deg: f32,
+    pub hdr_oscillate_y_curve: OscillationCurve,
     pub bg_video_width: u32,
     pub bg_video_height: u32,
     pub bg_video_aspect: f32,
@@ -429,13 +438,32 @@ fn run_export(
             config.initial_yaw
         };
         let hdr_yaw = if config.spin_hdr {
-            config.initial_hdr_yaw + t * config.hdr_spin_speed * config.hdr_spin_direction.sign()
+            let phase = t * config.hdr_spin_speed * config.hdr_spin_direction.sign();
+            if config.hdr_oscillate_x {
+                oscillate_angle(
+                    phase,
+                    config.hdr_oscillate_x_min_deg,
+                    config.hdr_oscillate_x_max_deg,
+                    config.hdr_oscillate_x_curve,
+                )
+            } else {
+                config.initial_hdr_yaw + phase
+            }
         } else {
             config.initial_hdr_yaw
         };
         let hdr_pitch = if config.spin_hdr_y {
-            config.initial_hdr_pitch
-                + t * config.hdr_spin_y_speed * config.hdr_spin_y_direction.sign()
+            let phase = t * config.hdr_spin_y_speed * config.hdr_spin_y_direction.sign();
+            if config.hdr_oscillate_y {
+                oscillate_angle(
+                    phase,
+                    config.hdr_oscillate_y_min_deg,
+                    config.hdr_oscillate_y_max_deg,
+                    config.hdr_oscillate_y_curve,
+                )
+            } else {
+                config.initial_hdr_pitch + phase
+            }
         } else {
             config.initial_hdr_pitch
         };
@@ -630,6 +658,14 @@ mod tests {
             hdr_spin_y_speed: 0.45,
             hdr_spin_y_direction: SpinDirection::Right,
             initial_hdr_pitch: 0.0,
+            hdr_oscillate_x: false,
+            hdr_oscillate_x_min_deg: -90.0,
+            hdr_oscillate_x_max_deg: 90.0,
+            hdr_oscillate_x_curve: OscillationCurve::Sine,
+            hdr_oscillate_y: false,
+            hdr_oscillate_y_min_deg: -45.0,
+            hdr_oscillate_y_max_deg: 45.0,
+            hdr_oscillate_y_curve: OscillationCurve::Sine,
             bg_video_width: 1280,
             bg_video_height: 720,
             bg_video_aspect: 16.0 / 9.0,

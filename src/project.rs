@@ -143,6 +143,57 @@ fn default_bg_brightness() -> f32 {
     1.0
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OscillationCurve {
+    #[default]
+    Sine,
+    Linear,
+}
+
+impl OscillationCurve {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            OscillationCurve::Sine => "Sine",
+            OscillationCurve::Linear => "Linear",
+        }
+    }
+}
+
+pub fn oscillate_angle(phase: f32, min_deg: f32, max_deg: f32, curve: OscillationCurve) -> f32 {
+    let (lo, hi) = (
+        min_deg.min(max_deg).to_radians(),
+        min_deg.max(max_deg).to_radians(),
+    );
+    let t = match curve {
+        OscillationCurve::Sine => 0.5 + 0.5 * phase.sin(),
+        OscillationCurve::Linear => {
+            let u = (phase / std::f32::consts::TAU).rem_euclid(1.0);
+            if u < 0.5 {
+                u * 2.0
+            } else {
+                2.0 - u * 2.0
+            }
+        }
+    };
+    lo + (hi - lo) * t
+}
+
+fn default_osc_x_min() -> f32 {
+    -90.0
+}
+
+fn default_osc_x_max() -> f32 {
+    90.0
+}
+
+fn default_osc_y_min() -> f32 {
+    -45.0
+}
+
+fn default_osc_y_max() -> f32 {
+    45.0
+}
+
 fn default_bg_zoom() -> f32 {
     1.0
 }
@@ -221,6 +272,22 @@ pub struct ProjectFile {
     pub hdr_spin_y_speed: f32,
     #[serde(default)]
     pub hdr_spin_y_direction: SpinDirection,
+    #[serde(default)]
+    pub hdr_oscillate_x: bool,
+    #[serde(default = "default_osc_x_min")]
+    pub hdr_oscillate_x_min_deg: f32,
+    #[serde(default = "default_osc_x_max")]
+    pub hdr_oscillate_x_max_deg: f32,
+    #[serde(default)]
+    pub hdr_oscillate_x_curve: OscillationCurve,
+    #[serde(default)]
+    pub hdr_oscillate_y: bool,
+    #[serde(default = "default_osc_y_min")]
+    pub hdr_oscillate_y_min_deg: f32,
+    #[serde(default = "default_osc_y_max")]
+    pub hdr_oscillate_y_max_deg: f32,
+    #[serde(default)]
+    pub hdr_oscillate_y_curve: OscillationCurve,
     pub videos: Vec<PathBuf>,
     pub face_assignments: Vec<Option<usize>>,
 }
@@ -248,6 +315,14 @@ impl Default for ProjectFile {
             spin_hdr_y: false,
             hdr_spin_y_speed: DEFAULT_SPIN_SPEED,
             hdr_spin_y_direction: SpinDirection::Right,
+            hdr_oscillate_x: false,
+            hdr_oscillate_x_min_deg: default_osc_x_min(),
+            hdr_oscillate_x_max_deg: default_osc_x_max(),
+            hdr_oscillate_x_curve: OscillationCurve::Sine,
+            hdr_oscillate_y: false,
+            hdr_oscillate_y_min_deg: default_osc_y_min(),
+            hdr_oscillate_y_max_deg: default_osc_y_max(),
+            hdr_oscillate_y_curve: OscillationCurve::Sine,
             videos: Vec::new(),
             face_assignments: vec![None; ShapeKind::Cube.default_face_count()],
         }
@@ -329,6 +404,14 @@ mod tests {
             spin_hdr_y: true,
             hdr_spin_y_speed: 0.6,
             hdr_spin_y_direction: SpinDirection::Left,
+            hdr_oscillate_x: true,
+            hdr_oscillate_x_min_deg: -60.0,
+            hdr_oscillate_x_max_deg: 60.0,
+            hdr_oscillate_x_curve: OscillationCurve::Linear,
+            hdr_oscillate_y: true,
+            hdr_oscillate_y_min_deg: -30.0,
+            hdr_oscillate_y_max_deg: 30.0,
+            hdr_oscillate_y_curve: OscillationCurve::Sine,
             videos: vec![PathBuf::from("a.mp4"), PathBuf::from("b.mov")],
             face_assignments: vec![Some(0), Some(1), Some(0), None],
         };
@@ -347,6 +430,14 @@ mod tests {
         assert!(decoded.spin_hdr_y);
         assert!((decoded.hdr_spin_y_speed - 0.6).abs() < 1e-5);
         assert_eq!(decoded.hdr_spin_y_direction, SpinDirection::Left);
+        assert!(decoded.hdr_oscillate_x);
+        assert!((decoded.hdr_oscillate_x_min_deg - (-60.0)).abs() < 1e-5);
+        assert!((decoded.hdr_oscillate_x_max_deg - 60.0).abs() < 1e-5);
+        assert_eq!(decoded.hdr_oscillate_x_curve, OscillationCurve::Linear);
+        assert!(decoded.hdr_oscillate_y);
+        assert!((decoded.hdr_oscillate_y_min_deg - (-30.0)).abs() < 1e-5);
+        assert!((decoded.hdr_oscillate_y_max_deg - 30.0).abs() < 1e-5);
+        assert_eq!(decoded.hdr_oscillate_y_curve, OscillationCurve::Sine);
         assert!(decoded.inside_view);
         assert!((decoded.camera_distance - 6.5).abs() < 1e-5);
         assert_eq!(decoded.lighting, lighting);
@@ -376,5 +467,33 @@ mod tests {
         assert!((decoded.background_zoom - 1.0).abs() < 1e-5);
         assert!((decoded.hdr_spin_y_speed - DEFAULT_SPIN_SPEED).abs() < 1e-5);
         assert_eq!(decoded.hdr_spin_y_direction, SpinDirection::Right);
+        assert!(!decoded.hdr_oscillate_x);
+        assert!((decoded.hdr_oscillate_x_min_deg - (-90.0)).abs() < 1e-5);
+        assert!((decoded.hdr_oscillate_x_max_deg - 90.0).abs() < 1e-5);
+        assert_eq!(decoded.hdr_oscillate_x_curve, OscillationCurve::Sine);
+        assert!(!decoded.hdr_oscillate_y);
+        assert!((decoded.hdr_oscillate_y_min_deg - (-45.0)).abs() < 1e-5);
+        assert!((decoded.hdr_oscillate_y_max_deg - 45.0).abs() < 1e-5);
+        assert_eq!(decoded.hdr_oscillate_y_curve, OscillationCurve::Sine);
+    }
+
+    #[test]
+    fn oscillate_angle_sine_and_linear_bounds() {
+        let tau = std::f32::consts::TAU;
+        // Sine: phase 0 -> mid, PI/2 -> max, 3PI/2 -> min
+        let mid = oscillate_angle(0.0, -90.0, 90.0, OscillationCurve::Sine);
+        assert!(mid.abs() < 1e-5);
+        let hi = oscillate_angle(std::f32::consts::FRAC_PI_2, -90.0, 90.0, OscillationCurve::Sine);
+        assert!((hi - 90.0f32.to_radians()).abs() < 1e-5);
+        let lo = oscillate_angle(3.0 * std::f32::consts::FRAC_PI_2, -90.0, 90.0, OscillationCurve::Sine);
+        assert!((lo - (-90.0f32).to_radians()).abs() < 1e-5);
+
+        // Linear: phase 0 -> min, TAU/2 -> max, TAU -> min; swapped bounds still order correctly
+        let l0 = oscillate_angle(0.0, 60.0, -60.0, OscillationCurve::Linear);
+        assert!((l0 - (-60.0f32).to_radians()).abs() < 1e-5);
+        let l_mid = oscillate_angle(tau * 0.5, 60.0, -60.0, OscillationCurve::Linear);
+        assert!((l_mid - 60.0f32.to_radians()).abs() < 1e-5);
+        let l_end = oscillate_angle(tau, 60.0, -60.0, OscillationCurve::Linear);
+        assert!((l_end - (-60.0f32).to_radians()).abs() < 1e-5);
     }
 }
