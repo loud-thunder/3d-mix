@@ -53,6 +53,19 @@ pub struct MixApp {
     auto_rotate: bool,
     auto_rotate_speed: f32,
     auto_rotate_direction: SpinDirection,
+    auto_rotate_y: bool,
+    auto_rotate_y_speed: f32,
+    auto_rotate_y_direction: SpinDirection,
+    obj_oscillate_x: bool,
+    obj_oscillate_x_min_deg: f32,
+    obj_oscillate_x_max_deg: f32,
+    obj_oscillate_x_curve: OscillationCurve,
+    obj_oscillate_y: bool,
+    obj_oscillate_y_min_deg: f32,
+    obj_oscillate_y_max_deg: f32,
+    obj_oscillate_y_curve: OscillationCurve,
+    obj_phase_x: f32,
+    obj_phase_y: f32,
     inside_view: bool,
     playing: bool,
     yaw: f32,
@@ -129,6 +142,19 @@ impl MixApp {
             auto_rotate: true,
             auto_rotate_speed: DEFAULT_SPIN_SPEED,
             auto_rotate_direction: SpinDirection::Right,
+            auto_rotate_y: false,
+            auto_rotate_y_speed: DEFAULT_SPIN_SPEED,
+            auto_rotate_y_direction: SpinDirection::Right,
+            obj_oscillate_x: false,
+            obj_oscillate_x_min_deg: -90.0,
+            obj_oscillate_x_max_deg: 90.0,
+            obj_oscillate_x_curve: OscillationCurve::Sine,
+            obj_oscillate_y: false,
+            obj_oscillate_y_min_deg: -45.0,
+            obj_oscillate_y_max_deg: 45.0,
+            obj_oscillate_y_curve: OscillationCurve::Sine,
+            obj_phase_x: 0.0,
+            obj_phase_y: 0.0,
             inside_view: false,
             playing: true,
             yaw: 0.65,
@@ -366,6 +392,17 @@ impl MixApp {
             auto_rotate: self.auto_rotate,
             auto_rotate_speed: self.auto_rotate_speed,
             auto_rotate_direction: self.auto_rotate_direction,
+            auto_rotate_y: self.auto_rotate_y,
+            auto_rotate_y_speed: self.auto_rotate_y_speed,
+            auto_rotate_y_direction: self.auto_rotate_y_direction,
+            obj_oscillate_x: self.obj_oscillate_x,
+            obj_oscillate_x_min_deg: self.obj_oscillate_x_min_deg,
+            obj_oscillate_x_max_deg: self.obj_oscillate_x_max_deg,
+            obj_oscillate_x_curve: self.obj_oscillate_x_curve,
+            obj_oscillate_y: self.obj_oscillate_y,
+            obj_oscillate_y_min_deg: self.obj_oscillate_y_min_deg,
+            obj_oscillate_y_max_deg: self.obj_oscillate_y_max_deg,
+            obj_oscillate_y_curve: self.obj_oscillate_y_curve,
             inside_view: self.inside_view,
             camera_distance: self.camera_distance,
             lighting: self.lighting,
@@ -401,6 +438,17 @@ impl MixApp {
                 self.auto_rotate = project.auto_rotate;
                 self.auto_rotate_speed = project.auto_rotate_speed;
                 self.auto_rotate_direction = project.auto_rotate_direction;
+                self.auto_rotate_y = project.auto_rotate_y;
+                self.auto_rotate_y_speed = project.auto_rotate_y_speed;
+                self.auto_rotate_y_direction = project.auto_rotate_y_direction;
+                self.obj_oscillate_x = project.obj_oscillate_x;
+                self.obj_oscillate_x_min_deg = project.obj_oscillate_x_min_deg;
+                self.obj_oscillate_x_max_deg = project.obj_oscillate_x_max_deg;
+                self.obj_oscillate_x_curve = project.obj_oscillate_x_curve;
+                self.obj_oscillate_y = project.obj_oscillate_y;
+                self.obj_oscillate_y_min_deg = project.obj_oscillate_y_min_deg;
+                self.obj_oscillate_y_max_deg = project.obj_oscillate_y_max_deg;
+                self.obj_oscillate_y_curve = project.obj_oscillate_y_curve;
                 self.inside_view = project.inside_view;
                 self.camera_distance = project
                     .camera_distance
@@ -690,20 +738,22 @@ impl MixApp {
                         self.hdr_pitch = 0.0;
                         self.hdr_phase_x = 0.0;
                         self.hdr_phase_y = 0.0;
+                        self.obj_phase_x = 0.0;
+                        self.obj_phase_y = 0.0;
                         self.bg_zoom = 1.0;
                         self.camera_distance = DEFAULT_CAMERA_DISTANCE;
                     }
 
                     ui.separator();
-                    ui.heading("Motion");
-                    ui.checkbox(&mut self.auto_rotate, "Auto-Rotate Object");
+                    ui.heading("Object Motion");
+                    ui.checkbox(&mut self.auto_rotate, "Auto-Rotate Object X");
                     ui.add(
                         egui::Slider::new(&mut self.auto_rotate_speed, 0.0..=3.0)
                             .suffix(" rad/s")
-                            .text("Object Speed"),
+                            .text("Object X Speed"),
                     );
                     ui.horizontal(|ui| {
-                        ui.label("Object Dir:");
+                        ui.label("Object X Dir:");
                         for dir in [SpinDirection::Left, SpinDirection::Right] {
                             ui.selectable_value(
                                 &mut self.auto_rotate_direction,
@@ -712,7 +762,74 @@ impl MixApp {
                             );
                         }
                     });
+                    ui.checkbox(&mut self.obj_oscillate_x, "Oscillate X");
+                    if self.obj_oscillate_x {
+                        ui.add(
+                            egui::Slider::new(&mut self.obj_oscillate_x_min_deg, -360.0..=360.0)
+                                .suffix("°")
+                                .text("Min X"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.obj_oscillate_x_max_deg, -360.0..=360.0)
+                                .suffix("°")
+                                .text("Max X"),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("Curve X:");
+                            for curve in [OscillationCurve::Sine, OscillationCurve::Linear] {
+                                ui.selectable_value(
+                                    &mut self.obj_oscillate_x_curve,
+                                    curve,
+                                    curve.display_name(),
+                                );
+                            }
+                        });
+                    }
                     ui.add_space(4.0);
+                    ui.checkbox(&mut self.auto_rotate_y, "Auto-Rotate Object Y");
+                    ui.add(
+                        egui::Slider::new(&mut self.auto_rotate_y_speed, 0.0..=3.0)
+                            .suffix(" rad/s")
+                            .text("Object Y Speed"),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("Object Y Dir:");
+                        ui.selectable_value(
+                            &mut self.auto_rotate_y_direction,
+                            SpinDirection::Left,
+                            "Up",
+                        );
+                        ui.selectable_value(
+                            &mut self.auto_rotate_y_direction,
+                            SpinDirection::Right,
+                            "Down",
+                        );
+                    });
+                    ui.checkbox(&mut self.obj_oscillate_y, "Oscillate Y");
+                    if self.obj_oscillate_y {
+                        ui.add(
+                            egui::Slider::new(&mut self.obj_oscillate_y_min_deg, -360.0..=360.0)
+                                .suffix("°")
+                                .text("Min Y"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut self.obj_oscillate_y_max_deg, -360.0..=360.0)
+                                .suffix("°")
+                                .text("Max Y"),
+                        );
+                        ui.horizontal(|ui| {
+                            ui.label("Curve Y:");
+                            for curve in [OscillationCurve::Sine, OscillationCurve::Linear] {
+                                ui.selectable_value(
+                                    &mut self.obj_oscillate_y_curve,
+                                    curve,
+                                    curve.display_name(),
+                                );
+                            }
+                        });
+                    }
+                    ui.separator();
+                    ui.heading("HDR Motion");
                     ui.checkbox(&mut self.spin_hdr, "Spin HDR X");
                     ui.add(
                         egui::Slider::new(&mut self.hdr_spin_speed, 0.0..=3.0)
@@ -958,7 +1075,34 @@ impl MixApp {
             let dt = ctx.input(|i| i.stable_dt).min(0.1);
             let mut animating = false;
             if self.auto_rotate && !(response.dragged() && !shift_down) {
-                self.yaw += dt * self.auto_rotate_speed * self.auto_rotate_direction.sign();
+                let delta_phase = dt * self.auto_rotate_speed * self.auto_rotate_direction.sign();
+                if self.obj_oscillate_x {
+                    self.obj_phase_x += delta_phase;
+                    self.yaw = oscillate_angle(
+                        self.obj_phase_x,
+                        self.obj_oscillate_x_min_deg,
+                        self.obj_oscillate_x_max_deg,
+                        self.obj_oscillate_x_curve,
+                    );
+                } else {
+                    self.yaw += delta_phase;
+                }
+                animating = true;
+            }
+            if self.auto_rotate_y && !(response.dragged() && !shift_down) {
+                let delta_phase =
+                    dt * self.auto_rotate_y_speed * self.auto_rotate_y_direction.sign();
+                if self.obj_oscillate_y {
+                    self.obj_phase_y += delta_phase;
+                    self.pitch = oscillate_angle(
+                        self.obj_phase_y,
+                        self.obj_oscillate_y_min_deg,
+                        self.obj_oscillate_y_max_deg,
+                        self.obj_oscillate_y_curve,
+                    );
+                } else {
+                    self.pitch += delta_phase;
+                }
                 animating = true;
             }
             if self.spin_hdr && !(response.dragged() && shift_down) {
@@ -1248,6 +1392,17 @@ impl MixApp {
                         auto_rotate: self.auto_rotate,
                         auto_rotate_speed: self.auto_rotate_speed,
                         auto_rotate_direction: self.auto_rotate_direction,
+                        auto_rotate_y: self.auto_rotate_y,
+                        auto_rotate_y_speed: self.auto_rotate_y_speed,
+                        auto_rotate_y_direction: self.auto_rotate_y_direction,
+                        obj_oscillate_x: self.obj_oscillate_x,
+                        obj_oscillate_x_min_deg: self.obj_oscillate_x_min_deg,
+                        obj_oscillate_x_max_deg: self.obj_oscillate_x_max_deg,
+                        obj_oscillate_x_curve: self.obj_oscillate_x_curve,
+                        obj_oscillate_y: self.obj_oscillate_y,
+                        obj_oscillate_y_min_deg: self.obj_oscillate_y_min_deg,
+                        obj_oscillate_y_max_deg: self.obj_oscillate_y_max_deg,
+                        obj_oscillate_y_curve: self.obj_oscillate_y_curve,
                         inside_view: self.inside_view,
                         initial_yaw: self.yaw,
                         pitch: self.pitch,
